@@ -1,6 +1,27 @@
 # physengine — Makefile
 # Сборка: ядро (статическая библиотека) + CLI + тесты.
-# Зависимости: g++ >= 13 (C++20), make. Опционально ffmpeg для MP4.
+# Зависимости: g++ >= 13 (C++20), make, python3 (генерация UI/плеера).
+# Опционально ffmpeg для MP4.
+#
+# Работает на Linux/macOS и в MSYS2/MinGW (Windows). Рецепты не полагаются
+# на sh: годятся и для /bin/sh MSYS2, и для cmd.exe (mingw32-make).
+# На Windows: python3 обычно зовётся python, сокеты сервера — Winsock2
+# (линкуется -lws2_32 автоматически), у бинарников суффикс .exe.
+# Если Python в PATH под другим именем: make PY=python
+
+PY ?= python3
+
+ifeq ($(OS),Windows_NT)
+  EXE   := .exe
+  LDLIBS := -lws2_32   # Winsock2 для встроенного сервера (src/server.cpp)
+  MKDIR  := $(PY) -c "import os,sys; os.makedirs(sys.argv[1],exist_ok=True)"
+  RMDIR  := $(PY) -c "import shutil,sys; shutil.rmtree(sys.argv[1],ignore_errors=True)"
+else
+  EXE    :=
+  LDLIBS :=
+  MKDIR  := mkdir -p
+  RMDIR  := rm -rf
+endif
 
 CXX      ?= g++
 CXXFLAGS ?= -std=c++20 -O2 -Wall -Wextra -Wpedantic
@@ -13,39 +34,46 @@ SRC_CLI   = src/main.cpp
 SRC_TESTS = $(wildcard tests/*.cpp)
 
 LIB       = $(BUILD)/libphys.a
-CLI       = $(BIN)/physengine
-TESTS     = $(BUILD)/tests
+CLI       = $(BIN)/physengine$(EXE)
+TESTS     = $(BUILD)/tests$(EXE)
+UI_HDR    = $(BUILD)/ui_html.hpp   # HTML UI, вшитый в бинарник сервера
 OUT       ?= output
 FPS       ?= 60
 
-.PHONY: all clean test run check demo demo_video demo_clean fmt help
+.PHONY: all clean test run check serve demo demo_video demo_clean fmt help
 
 all: $(CLI)
 
-# --- Ядро ---
+# --- Каталоги (порядок: build до bin, чтобы не было двух правил для build) ---
 $(BUILD):
-	@mkdir -p $(BUILD) $(BIN)
+	@$(MKDIR) $(BUILD)
+$(BIN):
+	@$(MKDIR) $(BIN)
 
-$(BUILD)/%.o: src/%.cpp | $(BUILD)
-	$(CXX) $(CXXFLAGS) $(INCLUDES) -c $< -o $@
+# HTML UI → C++-заголовок (raw string literal); пересборка при изменении.
+$(UI_HDR): tools/interactive.html | $(BUILD)
+	$(PY) tools/embed_html.py $< $@
+
+$(BUILD)/%.o: src/%.cpp $(UI_HDR) | $(BUILD)
+	$(CXX) $(CXXFLAGS) $(INCLUDES) -I$(BUILD) -c $< -o $@
 
 $(LIB): $(SRC_CORE:src/%.cpp=$(BUILD)/%.o) | $(BUILD)
 	ar rcs $@ $^
 
 # --- CLI ---
-$(CLI): $(SRC_CLI) $(LIB) | $(BUILD)
-	$(CXX) $(CXXFLAGS) $(INCLUDES) $< $(LIB) -o $@
+$(CLI): $(SRC_CLI) $(LIB) $(UI_HDR) | $(BIN)
+	$(CXX) $(CXXFLAGS) $(INCLUDES) -I$(BUILD) $< $(LIB) $(LDLIBS) -o $@
 
 # --- Тесты (doctest, header-only) ---
 $(TESTS): $(SRC_TESTS) $(LIB) | $(BUILD)
-	$(CXX) $(CXXFLAGS) $(INCLUDES) $< $(LIB) -o $@
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $< $(LIB) $(LDLIBS) -o $@
 
 test: $(TESTS)
-	./$(TESTS)
+	$(TESTS)
 
 # Прогон сцены: make run SCENE=examples/oscillator.scene
 run: $(CLI)
-	./$(CLI) $(SCENE)
+	$(CLI) $(SCENE)
 
 # Полная проверка CI: сборка + тесты + smoke
 check: all test
@@ -62,11 +90,29 @@ demo_video: demo
 	  -c:v libx264 -pix_fmt yuv420p -crf 20 $(OUT)/binary_stars.mp4
 	@echo "видео: $(OUT)/binary_stars.mp4"
 
+# Интерактивная лаборатория: сервер + HTML UI в одном бинарнике.
+# Печатает в консоль адрес (http://127.0.0.1:PORT) — открыть в браузере.
+serve: $(CLI)
+	$(CLI) serve
+
+# RT-плеер: экспорт всех сцен в JSON + сборка самодостаточного HTML
+# (tools/make_viewer.py, зависимости — только python). Открывается
+# двойным кликом, работает офлайн, физика — та же, что в demo/MP4.
+viewer: $(CLI)
+	@$(MKDIR) $(OUT)/rt
+	$(CLI) export stars $(OUT)/rt/stars.json
+	$(CLI) export oscillator $(OUT)/rt/oscillator.json
+	$(CLI) export ballistics $(OUT)/rt/ballistics.json
+	$(PY) tools/make_viewer.py $(OUT)/rt/stars.json $(OUT)/rt/oscillator.json \
+	  $(OUT)/rt/ballistics.json -o $(OUT)/rt/viewer.html
+	@echo "плеер: $(OUT)/rt/viewer.html (открыть в браузере)"
+
 demo_clean:
-	rm -rf $(OUT)
+	@$(RMDIR) $(OUT)
 
 clean: demo_clean
-	rm -rf $(BUILD) $(BIN)
+	@$(RMDIR) $(BUILD)
+	@$(RMDIR) $(BIN)
 
 help:
-	@echo "Цели: all | test | run SCENE=... | check | demo | demo_video | clean"
+	@echo "Цели: all | test | run SCENE=... | check | serve | demo | demo_video | viewer | clean"

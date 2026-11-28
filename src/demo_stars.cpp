@@ -6,9 +6,10 @@
 #include "phys/integrator_verlet.hpp"
 #include "phys/render.hpp"
 #include "phys/recorder.hpp"
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
-#include <sys/stat.h>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -38,8 +39,9 @@ inline double pairPotential(const std::vector<Body>& bodies) {
 }
 
 inline int run(const DemoConfig& cfg = {}) {
-    // Каталог вывода создаём сами (mkdir -p для одного уровня).
-    ::mkdir(cfg.outDir.c_str(), 0755);
+    // Каталог вывода создаём сами (std::filesystem — одинаково на всех ОС).
+    std::error_code ec;
+    std::filesystem::create_directories(cfg.outDir, ec); // уже есть — не ошибка
 
     World world;
 
@@ -90,7 +92,11 @@ inline int run(const DemoConfig& cfg = {}) {
 
     render::Camera cam;
     cam.center = {0.0, 0.0};
-    cam.halfW = 3.4; // звёзды на расстоянии 4 м: орбиты радиусом 1.3 и 2.7 м
+    // Звезда B ходит по орбите радиусом r2 = 2.67 м; полувысота кадра
+    // 720p равна halfW·(720/1280) = 0.5625·halfW. Чтобы ядро звезды
+    // (r = 0.2 м) с запасом не выходило за кадр: halfH ≥ 2.67+0.2+0.15
+    // = 3.02 м → halfW ≥ 5.37. Берём 5.5.
+    cam.halfW = 5.5;
     cam.pxW = cfg.width;
     cam.pxH = cfg.height;
 

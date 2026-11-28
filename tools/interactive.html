@@ -1,0 +1,729 @@
+<!DOCTYPE html>
+<!-- physengine: интерактивный UI (отдаёт сервер `physengine serve`).
+     Пользователь вводит параметры сцены, жмёт «Симулировать» — сервер
+     гоняет физику тем же ядром и возвращает траектории, плеер играет
+     их в реальном времени. Одиночный файл без внешних зависимостей. -->
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>physengine · интерактивная лаборатория</title>
+<style>
+  :root {
+    --bg: #0c1020; --panel: #131a30; --panel2: #0f1527;
+    --line: #26304f; --text: #dde4f5; --dim: #8b96b3;
+    --accent: #5b8cff; --accent2: #8cc8ff; --ok: #7ce38b; --warn: #ffb347;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    background: var(--bg); color: var(--text);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  header {
+    display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap;
+    padding: 10px 16px; border-bottom: 1px solid var(--line);
+    background: var(--panel2);
+  }
+  header h1 { font-size: 1.05rem; font-weight: 600; letter-spacing: .3px; }
+  header .sub { font-size: .78rem; color: var(--dim); }
+  .tabs { display: flex; gap: 6px; margin-left: auto; flex-wrap: wrap; }
+  .tabs button {
+    background: none; border: 1px solid var(--line); color: var(--dim);
+    padding: 5px 12px; border-radius: 18px; cursor: pointer; font-size: .8rem;
+  }
+  .tabs button.active { border-color: var(--accent); color: var(--accent2); background: #1a2542; }
+
+  main { flex: 1; display: flex; min-height: 0; }
+  #stage { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  #canvasWrap { flex: 1; position: relative; min-height: 0; background: #080b16; }
+  #canvasWrap canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+
+  #hud {
+    position: absolute; top: 10px; left: 12px; font-size: .75rem;
+    background: rgba(15, 21, 39, .82); border: 1px solid var(--line);
+    border-radius: 8px; padding: 8px 12px; line-height: 1.55;
+    pointer-events: none; max-width: min(46ch, 70vw);
+  }
+  #hud .t { color: var(--accent2); font-weight: 600; font-variant-numeric: tabular-nums; }
+  #hud .e { font-variant-numeric: tabular-nums; }
+  #hud .ok { color: var(--ok); } #hud .warn { color: var(--warn); }
+  #notes {
+    position: absolute; bottom: 10px; left: 12px; right: 12px;
+    font-size: .72rem; color: var(--dim); max-width: 72ch;
+    background: rgba(15, 21, 39, .72); border-radius: 8px; padding: 7px 11px;
+    pointer-events: none;
+  }
+  .legend {
+    position: absolute; top: 10px; right: 12px; font-size: .72rem;
+    background: rgba(15, 21, 39, .82); border: 1px solid var(--line);
+    border-radius: 8px; padding: 7px 11px; line-height: 1.7; pointer-events: none;
+  }
+  .legend .dot {
+    display: inline-block; width: 9px; height: 9px; border-radius: 50%;
+    margin-right: 6px; vertical-align: -1px;
+  }
+
+  /* Панель управления */
+  #controls {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    padding: 10px 14px; border-top: 1px solid var(--line);
+    background: var(--panel2);
+  }
+  #play {
+    width: 42px; height: 42px; border-radius: 50%; border: none;
+    background: var(--accent); color: #fff; font-size: 1.05rem; cursor: pointer;
+    display: flex; align-items: center; justify-content: center; flex: none;
+  }
+  #play:hover { background: #6f9bff; }
+  #timebar { flex: 1; min-width: 160px; display: flex; align-items: center; gap: 10px; }
+  #time { font-size: .78rem; color: var(--dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  input[type=range] { -webkit-appearance: none; appearance: none; height: 4px; border-radius: 2px;
+    background: var(--line); outline: none; flex: 1; min-width: 100px; }
+  input[type=range]::-webkit-slider-thumb {
+    -webkit-appearance: none; width: 15px; height: 15px; border-radius: 50%;
+    background: var(--accent2); cursor: pointer; border: 2px solid #0c1020;
+  }
+  input[type=range]::-moz-range-thumb {
+    width: 13px; height: 13px; border-radius: 50%; background: var(--accent2);
+    cursor: pointer; border: 2px solid #0c1020;
+  }
+  .speedbox, .zoombox { display: flex; align-items: center; gap: 7px; font-size: .78rem; color: var(--dim); }
+  .speedbox select, .zoombox select {
+    background: var(--panel); color: var(--text); border: 1px solid var(--line);
+    border-radius: 6px; padding: 4px 6px; font-size: .78rem;
+  }
+  #reset { background: none; border: 1px solid var(--line); color: var(--dim);
+    border-radius: 6px; padding: 5px 10px; font-size: .78rem; cursor: pointer; }
+  #reset:hover { color: var(--text); border-color: var(--accent); }
+
+  /* Панель параметров (левая колонка) */
+  #params {
+    width: 250px; flex: none; border-right: 1px solid var(--line);
+    background: var(--panel2); display: flex; flex-direction: column;
+    overflow-y: auto; min-width: 0;
+  }
+  #params h2 { font-size: .8rem; font-weight: 600; color: var(--dim);
+    padding: 10px 14px 4px; }
+  #fields { padding: 4px 14px 8px; }
+  .field { margin: 9px 0; }
+  .field label { display: flex; justify-content: space-between; gap: 6px;
+    font-size: .74rem; color: var(--dim); margin-bottom: 3px; }
+  .field label .val { color: var(--accent2); font-variant-numeric: tabular-nums; }
+  .field .row { display: flex; align-items: center; gap: 8px; }
+  .field input[type=range] { flex: 1; min-width: 60px; }
+  .field input[type=number] {
+    width: 74px; background: var(--panel); color: var(--text);
+    border: 1px solid var(--line); border-radius: 6px; padding: 3px 6px;
+    font-size: .76rem; font-variant-numeric: tabular-nums;
+  }
+  #simBtn {
+    margin: 8px 14px 14px; padding: 10px; border: none; border-radius: 8px;
+    background: var(--accent); color: #fff; font-size: .88rem; font-weight: 600;
+    cursor: pointer;
+  }
+  #simBtn:hover { background: #6f9bff; }
+  #simBtn:disabled { background: var(--line); cursor: wait; }
+  #simStatus { font-size: .72rem; color: var(--dim); padding: 0 14px 10px;
+    min-height: 1.2em; }
+
+  /* Боковая панель энергии */
+  aside {
+    width: 240px; flex: none; border-left: 1px solid var(--line);
+    background: var(--panel2); display: flex; flex-direction: column;
+    overflow: hidden; min-width: 0;
+  }
+  aside h2 { font-size: .8rem; font-weight: 600; color: var(--dim); padding: 10px 14px 6px; }
+  #eplot { flex: 1 1 0; min-height: 0; width: 100%; height: auto;
+    max-width: 100%; max-height: 100%; display: block; }
+  #einfo { font-size: .72rem; color: var(--dim); padding: 8px 14px 12px; line-height: 1.6;
+    font-variant-numeric: tabular-nums; }
+
+  @media (max-width: 860px) {
+    main { flex-direction: column; }
+    #params { width: 100%; max-height: 220px; border-right: none;
+      border-bottom: 1px solid var(--line); }
+    #fields { display: flex; flex-wrap: wrap; gap: 4px 16px; }
+    .field { flex: 1 1 150px; margin: 5px 0; }
+    aside { width: 100%; height: 130px; border-left: none; border-top: 1px solid var(--line);
+      flex-direction: row; align-items: stretch; }
+    aside h2 { display: none; }
+    #eplot { flex: 1; height: auto; }
+    #einfo { width: 130px; display: flex; flex-direction: column; justify-content: center; }
+    #notes { display: none; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>physengine · лаборатория</h1>
+  <span class="sub" id="sceneSub">загрузка…</span>
+  <nav class="tabs" id="tabs"></nav>
+</header>
+<main>
+  <section id="params">
+    <h2>Параметры</h2>
+    <div id="fields"></div>
+    <button id="simBtn" title="Ctrl+Enter">▶ Симулировать</button>
+    <div id="simStatus"></div>
+  </section>
+  <div id="stage">
+    <div id="canvasWrap">
+      <canvas id="cv"></canvas>
+      <div id="hud"></div>
+      <div class="legend" id="legend"></div>
+      <div id="notes"></div>
+    </div>
+    <div id="controls">
+      <button id="play" title="пробел">▶</button>
+      <div id="timebar">
+        <span id="time">0.00 с</span>
+        <input type="range" id="scrub" min="0" max="1000" value="0">
+        <span id="timeEnd">— с</span>
+      </div>
+      <label class="speedbox">скорость
+        <select id="speed">
+          <option value="0.25">0.25×</option>
+          <option value="0.5">0.5×</option>
+          <option value="1" selected>1×</option>
+          <option value="2">2×</option>
+          <option value="4">4×</option>
+        </select>
+      </label>
+      <label class="zoombox">зум
+        <select id="zoom">
+          <option value="0.5">0.5×</option>
+          <option value="1" selected>1×</option>
+          <option value="2">2×</option>
+          <option value="4">4×</option>
+        </select>
+      </label>
+      <button id="reset">сброс</button>
+    </div>
+  </div>
+  <aside>
+    <h2>Полная энергия E(t)</h2>
+    <canvas id="eplot"></canvas>
+    <div id="einfo"></div>
+  </aside>
+</main>
+
+<script>
+"use strict";
+// ---------- Каталог сцен (с сервера при загрузке страницы) ----------
+// Сцены известны заранее (те же id, что в src/scenes.cpp); дефолтные
+// значения полей приходят с сервера в первом ответе /simulate.
+const SCENE_IDS = ["stars", "oscillator", "ballistics"];
+const SCENE_TITLES = { stars: "Двойная звезда", oscillator: "Пружинный осциллятор",
+                       ballistics: "Баллистика с сопротивлением" };
+const state = {
+  scenes: {},          // id → данные плеера (последняя симуляция)
+  curId: null,         // активная сцена
+  cur: null,           // её данные плеера
+  frame: 0,            // непрерывный индекс кадра (float — для интерполяции)
+  playing: false,
+  speed: 1,
+  zoom: 1,
+  panX: 0, panY: 0,    // пан камерой, в долях полуширины обзора
+  lastTs: 0,
+  lastFields: {},      // id → значения полей формы (для перезапуска)
+};
+
+// ---------- Утилиты ----------
+const $ = id => document.getElementById(id);
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+
+function hexA(hex, a) { // #rrggbb + alpha → rgba()
+  const n = parseInt(hex.slice(1), 16);
+  return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+}
+
+// ---------- Проекция (мир → пиксели) ----------
+// Обзор подбирается по данным сцены (как камера в PNG-демо, но авто-fit
+// с запасом 12%), затем применяются зум и пан пользователя.
+function viewOf(scene) {
+  let minX = 1e9, maxX = -1e9, minY = 1e9, maxY = -1e9;
+  for (const fr of scene.frames)
+    for (const b of fr[1]) {
+      if (b[0] < minX) minX = b[0]; if (b[0] > maxX) maxX = b[0];
+      if (b[1] < minY) minY = b[1]; if (b[1] > maxY) maxY = b[1];
+    }
+  const pad = 0.12;
+  let hw = Math.max(maxX - minX, 1e-6) / 2 * (1 + pad);
+  let hh = Math.max(maxY - minY, 1e-6) / 2 * (1 + pad);
+  const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
+  return { cx, cy, hw, hh }; // hw/hh — до зума; зум применяется в проекте
+}
+function project(p, view, w, h) {
+  // Единый масштаб по X и Y (физика без искажений), зум пользователя.
+  const s = Math.min(w / (2 * view.hw), h / (2 * view.hh)) * state.zoom;
+  const cx = view.cx + state.panX * view.hw;
+  const cy = view.cy + state.panY * view.hh;
+  return [w / 2 + (p[0] - cx) * s, h / 2 - (p[1] - cy) * s];
+}
+function scaleOf(view, w, h) {
+  return Math.min(w / (2 * view.hw), h / (2 * view.hh)) * state.zoom; // px/м
+}
+
+// ---------- Кадры: доступ с интерполяцией ----------
+function frameState(scene, idxFloat) {
+  // Возвращает {t, bodies:[[x,y,vx,vy]], E} — линейная интерполяция между
+  // соседними кадрами (кадры идут каждые 1/60 c — движение гладкое).
+  const n = scene.frames.length;
+  const i = clamp(Math.floor(idxFloat), 0, n - 1);
+  const j = Math.min(i + 1, n - 1);
+  const a = scene.frames[i], b = scene.frames[j];
+  const t = clamp(idxFloat - i, 0, 1);
+  const bodies = a[1].map((body, k) => [
+    body[0] + (b[1][k][0] - body[0]) * t,
+    body[1] + (b[1][k][1] - body[1]) * t,
+    body[2] + (b[1][k][2] - body[2]) * t,
+    body[3] + (b[1][k][3] - body[3]) * t,
+  ]);
+  return { t: a[0] + (b[0] - a[0]) * t, bodies, E: a[2] + (b[2] - a[2]) * t };
+}
+
+// ---------- Отрисовка сцены ----------
+const cv = $("cv"), ctx = cv.getContext("2d");
+function resize() {
+  const r = cv.parentElement.getBoundingClientRect();
+  cv.width = Math.round(r.width * devicePixelRatio);
+  cv.height = Math.round(r.height * devicePixelRatio);
+  draw();
+}
+window.addEventListener("resize", resize);
+
+function draw() {
+  const scene = state.cur;
+  if (!scene) return;
+  const w = cv.width, h = cv.height;
+  ctx.fillStyle = "#0a0e1c";
+  ctx.fillRect(0, 0, w, h);
+
+  const view = viewOf(scene);
+  const s = scaleOf(view, w, h); // px на метр
+
+  // Сетка: шаг — «круглое» число метров (1-2-5), чтобы сетка была осмысленной
+  const targetPx = 90 * devicePixelRatio;
+  const stepW = Math.pow(10, Math.floor(Math.log10(2 * view.hw / state.zoom))) ;
+  const rough = (2 * view.hw / state.zoom) / targetPx * devicePixelRatio;
+  let step = stepW;
+  for (const m of [1, 2, 5, 10]) if (stepW * m <= rough * 1.001) step = stepW * m;
+  ctx.strokeStyle = "rgba(52,64,102,0.5)";
+  ctx.lineWidth = 1;
+  const x0 = view.cx + state.panX * view.hw, y0 = view.cy + state.panY * view.hh;
+  const halfWv = view.hw / state.zoom, halfHv = view.hh / state.zoom;
+  ctx.beginPath();
+  for (let x = Math.ceil((x0 - halfWv) / step) * step; x <= x0 + halfWv; x += step) {
+    const [px] = project([x, 0], view, w, h);
+    ctx.moveTo(px, 0); ctx.lineTo(px, h);
+  }
+  for (let y = Math.ceil((y0 - halfHv) / step) * step; y <= y0 + halfHv; y += step) {
+    const [, py] = project([0, y], view, w, h);
+    ctx.moveTo(0, py); ctx.lineTo(w, py);
+  }
+  ctx.stroke();
+  // Подписи сетки в углу — масштаб
+  ctx.fillStyle = "rgba(139,150,179,0.85)";
+  ctx.font = `${11 * devicePixelRatio}px system-ui`;
+  ctx.textAlign = "left";
+  ctx.fillText(`сетка: ${step} м`, 10 * devicePixelRatio, h - 10 * devicePixelRatio);
+
+  // Земля (баллистика)
+  if (scene.hasGround) {
+    const [, gy] = project([0, 0], view, w, h);
+    ctx.strokeStyle = "#3a4a6e"; ctx.lineWidth = 2.5 * devicePixelRatio;
+    ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(w, gy); ctx.stroke();
+    // Штриховка под землёй
+    ctx.strokeStyle = "rgba(58,74,110,0.5)"; ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let x = 0; x < w; x += 14 * devicePixelRatio) {
+      ctx.moveTo(x, gy); ctx.lineTo(x - 8 * devicePixelRatio, gy + 10 * devicePixelRatio);
+    }
+    ctx.stroke();
+  }
+
+  const st = frameState(scene, state.frame);
+
+  // Пружины (осциллятор): зигзаг между телами
+  for (const [i, j] of scene.springs || []) {
+    const A = st.bodies[i], B = st.bodies[j];
+    const pa = project(A, view, w, h), pb = project(B, view, w, h);
+    drawSpring(pa, pb);
+  }
+
+  // Следы: точки всех кадров ≤ текущего (перерисовываем каждый кадр —
+  // кадров ≤ 2 тыс., точек немного, это дёшево).
+  scene.bodies.forEach((bm, bi) => {
+    if (bm.isStatic) return;
+    const n = Math.floor(state.frame);
+    if (n < 1) return;
+    ctx.lineWidth = 1.6 * devicePixelRatio;
+    ctx.strokeStyle = hexA(bm.trail, 0.9);
+    ctx.beginPath();
+    let started = false;
+    for (let k = 0; k <= n; k += Math.max(1, Math.floor(n / 600))) {
+      const p = project(scene.frames[k][1][bi], view, w, h);
+      if (!started) { ctx.moveTo(p[0], p[1]); started = true; }
+      else ctx.lineTo(p[0], p[1]);
+    }
+    ctx.stroke();
+  });
+
+  // Тела: ядро + ореол свечения (как drawGlow в PNG-рендере)
+  scene.bodies.forEach((bm, bi) => {
+    const p = project(st.bodies[bi], view, w, h);
+    const r = Math.max(2.2 * devicePixelRatio, bm.radius * s);
+    if (!bm.isStatic) { // ореол
+      const hr = 3 * r;
+      const g = ctx.createRadialGradient(p[0], p[1], 0, p[0], p[1], hr);
+      g.addColorStop(0, hexA(bm.halo, 0.55));
+      g.addColorStop(1, hexA(bm.halo, 0));
+      ctx.fillStyle = g;
+      ctx.beginPath(); ctx.arc(p[0], p[1], hr, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.fillStyle = bm.isStatic ? bm.color : bm.color;
+    ctx.beginPath(); ctx.arc(p[0], p[1], r, 0, Math.PI * 2); ctx.fill();
+    // Подпись скорости
+    if (!bm.isStatic) {
+      const v = st.bodies[bi];
+      const speed = Math.hypot(v[2], v[3]);
+      ctx.fillStyle = "rgba(221,228,245,0.75)";
+      ctx.font = `${10.5 * devicePixelRatio}px system-ui`;
+      ctx.textAlign = "center";
+      ctx.fillText(`${speed.toFixed(1)} м/с`, p[0], p[1] - r - 6 * devicePixelRatio);
+    }
+  });
+
+  // HUD: время, энергия, дрейф
+  const drift = scene.E0 !== 0 ? Math.abs((st.E - scene.E0) / scene.E0) : 0;
+  const driftCls = drift < 1e-3 ? "ok" : drift < 0.05 ? "warn" : "";
+  const driftNote = drift < 1e-3 ? "сохраняется" : "рассеивается (диссипация)";
+  $("hud").innerHTML =
+    `<span class="t">t = ${st.t.toFixed(2)} с</span><br>` +
+    `E = <span class="e">${st.E.toFixed(4)} Дж</span><br>` +
+    `ΔE/E₀ = <span class="e ${driftCls}">${drift.toExponential(1)}</span> — ${driftNote}`;
+  $("time").textContent = `${st.t.toFixed(2)} / ${scene.frames[scene.frames.length - 1][0].toFixed(1)} с`;
+
+  // Прогресс-бар без перерисовки всего UI
+  const frac = state.frame / (scene.frames.length - 1);
+  if (!scrubActive) $("scrub").value = Math.round(frac * 1000);
+}
+
+function drawSpring(pa, pb) {
+  // Зигзаг-пружина из ~12 сегментов, амплитуда по нормали.
+  const dx = pb[0] - pa[0], dy = pb[1] - pa[1];
+  const len = Math.hypot(dx, dy);
+  if (len < 1e-6) return;
+  const nx = -dy / len, ny = dx / len;
+  const coils = 9, amp = 6 * devicePixelRatio;
+  ctx.strokeStyle = "rgba(170,180,205,0.8)";
+  ctx.lineWidth = 1.4 * devicePixelRatio;
+  ctx.beginPath();
+  ctx.moveTo(pa[0], pa[1]);
+  const lead = Math.min(len * 0.18, 16 * devicePixelRatio);
+  ctx.lineTo(pa[0] + dx / len * lead, pa[1] + dy / len * lead);
+  for (let k = 1; k <= coils; k++) {
+    const t = lead + (len - 2 * lead) * k / (coils + 1);
+    const side = (k % 2 === 0 ? 1 : -1);
+    ctx.lineTo(pa[0] + dx / len * t + nx * amp * side,
+               pa[1] + dy / len * t + ny * amp * side);
+  }
+  ctx.lineTo(pb[0] - dx / len * lead, pb[1] - dy / len * lead);
+  ctx.lineTo(pb[0], pb[1]);
+  ctx.stroke();
+}
+
+// ---------- График энергии (боковая панель) ----------
+const ep = $("eplot"), ectx = ep.getContext("2d");
+// Размер bitmap — только по фактической CSS-геометрии панели; следим
+// за изменениями через ResizeObserver (неоднократный замер при загрузке
+// и при переходе на мобильную раскладку).
+new ResizeObserver(() => { drawEnergy(); }).observe(ep);
+function drawEnergy() {
+  const scene = state.cur;
+  if (!scene) return;
+  const r = ep.getBoundingClientRect();
+  if (r.width < 4 || r.height < 4) return;
+  if (ep.width !== Math.round(r.width * devicePixelRatio)) {
+    ep.width = Math.round(r.width * devicePixelRatio);
+    ep.height = Math.round(r.height * devicePixelRatio);
+  }
+  const w = ep.width, h = ep.height;
+  ectx.fillStyle = "#0f1527";
+  ectx.fillRect(0, 0, w, h);
+  const Es = scene.frames.map(f => f[2]);
+  let lo = Math.min(...Es), hi = Math.max(...Es);
+  if (hi - lo < 1e-9) { lo -= 0.5; hi += 0.5; }
+  const pad = (hi - lo) * 0.12;
+  lo -= pad; hi += pad;
+  const n = Es.length;
+  ectx.strokeStyle = "#7ce38b";
+  ectx.lineWidth = 1.6 * devicePixelRatio;
+  ectx.beginPath();
+  Es.forEach((E, k) => {
+    const x = k / (n - 1) * (w - 8) + 4;
+    const y = h - 6 - (E - lo) / (hi - lo) * (h - 14);
+    k ? ectx.lineTo(x, y) : ectx.moveTo(x, y);
+  });
+  ectx.stroke();
+  // Маркер текущего времени
+  const kx = state.frame / (n - 1) * (w - 8) + 4;
+  ectx.strokeStyle = "rgba(91,140,255,0.9)";
+  ectx.lineWidth = 1;
+  ectx.beginPath(); ectx.moveTo(kx, 2); ectx.lineTo(kx, h - 2); ectx.stroke();
+  // E0 — базовая линия
+  const y0 = h - 6 - (scene.E0 - lo) / (hi - lo) * (h - 14);
+  if (y0 > 0 && y0 < h) {
+    ectx.strokeStyle = "rgba(139,150,179,0.5)";
+    ectx.setLineDash([4, 4]);
+    ectx.beginPath(); ectx.moveTo(0, y0); ectx.lineTo(w, y0); ectx.stroke();
+    ectx.setLineDash([]);
+  }
+  const st = frameState(scene, state.frame);
+  const drift = scene.E0 !== 0 ? Math.abs((st.E - scene.E0) / scene.E0) : 0;
+  $("einfo").innerHTML =
+    `E₀ = ${scene.E0.toPrecision(4)} Дж<br>` +
+    `E(t) = ${st.E.toPrecision(4)} Дж<br>` +
+    `|ΔE/E₀| = ${drift.toExponential(1)}`;
+}
+
+// ---------- Переключение сцен ----------
+function selectScene(id) {
+  state.curId = id;
+  state.cur = state.scenes[id] || null;
+  state.frame = 0;
+  state.playing = false;
+  state.zoom = 1; state.panX = 0; state.panY = 0;
+  $("zoom").value = "1";
+  $("play").textContent = "▶";
+  document.querySelectorAll("#tabs button").forEach(b =>
+    b.classList.toggle("active", b.dataset.id === id));
+  buildForm(id);
+  if (state.cur) {
+    $("sceneSub").textContent = state.cur.subtitle;
+    $("notes").textContent = state.cur.notes;
+    $("timeEnd").textContent = state.cur.frames[state.cur.frames.length - 1][0].toFixed(1) + " с";
+    $("legend").innerHTML = state.cur.bodies.map(b =>
+      `<div><span class="dot" style="background:${b.color}"></span>${b.label}${b.isStatic ? " (неподв.)" : ""}</div>`
+    ).join("");
+    drawEnergy();
+    draw();
+  } else {
+    $("sceneSub").textContent = "задайте параметры и нажмите «Симулировать»";
+    $("notes").textContent = "";
+    $("legend").innerHTML = "";
+  }
+}
+
+// ---------- Форма параметров ----------
+// Строится по fields последнего ответа сервера (диапазоны, шаг, значения);
+// до первого ответа — по известным дефолтам клиента.
+const CLIENT_DEFAULTS = {
+  stars: [
+    { name: "m1", label: "масса звезды A", unit: "усл. ед.", min: 0.5, max: 10, step: 0.1, value: 2 },
+    { name: "m2", label: "масса звезды B", unit: "усл. ед.", min: 0.5, max: 10, step: 0.1, value: 1 },
+    { name: "separation", label: "расстояние между звёздами", unit: "м", min: 1, max: 10, step: 0.1, value: 4 },
+    { name: "vFactor", label: "начальная скорость (× круговой)", unit: "", min: 0.2, max: 1.35, step: 0.01, value: 1 },
+    { name: "duration", label: "длительность (0 = авто)", unit: "с", min: 0, max: 120, step: 1, value: 0 },
+  ],
+  oscillator: [
+    { name: "mass", label: "масса груза", unit: "кг", min: 0.1, max: 10, step: 0.1, value: 1 },
+    { name: "k", label: "жёсткость пружины", unit: "Н/м", min: 0.1, max: 50, step: 0.1, value: 1 },
+    { name: "x0", label: "начальное смещение", unit: "м", min: -3, max: 3, step: 0.05, value: 1 },
+    { name: "v0", label: "начальная скорость", unit: "м/с", min: -10, max: 10, step: 0.1, value: 0 },
+    { name: "damping", label: "вязкое затухание c", unit: "кг/с", min: 0, max: 5, step: 0.05, value: 0 },
+    { name: "duration", label: "длительность (0 = авто)", unit: "с", min: 0, max: 120, step: 1, value: 0 },
+  ],
+  ballistics: [
+    { name: "mass", label: "масса снаряда", unit: "кг", min: 0.01, max: 5, step: 0.01, value: 0.145 },
+    { name: "v0", label: "начальная скорость", unit: "м/с", min: 1, max: 100, step: 0.5, value: 44.7 },
+    { name: "angleDeg", label: "угол броска", unit: "°", min: 1, max: 89, step: 1, value: 27 },
+    { name: "height", label: "высота броска", unit: "м", min: 0, max: 100, step: 0.1, value: 1.7 },
+    { name: "k2", label: "сопротивление k₂", unit: "кг/м", min: 0, max: 0.01, step: 0.00005, value: 0.00115 },
+    { name: "g", label: "ускорение свободного падения", unit: "м/с²", min: 0.5, max: 25, step: 0.01, value: 9.81 },
+    { name: "duration", label: "длительность (0 = авто)", unit: "с", min: 0, max: 30, step: 1, value: 0 },
+  ],
+};
+
+function fieldsOf(id) {
+  const fromServer = state.scenes[id] && state.scenes[id].fields;
+  if (fromServer) return fromServer;
+  // Дефолты клиента до первого ответа; сохранённые значения приоритетнее.
+  const saved = state.lastFields[id] || {};
+  return CLIENT_DEFAULTS[id].map(f => ({ ...f, value: saved[f.name] ?? f.value }));
+}
+
+function buildForm(id) {
+  const box = $("fields");
+  box.innerHTML = "";
+  for (const f of fieldsOf(id)) {
+    const div = document.createElement("div");
+    div.className = "field";
+    div.innerHTML =
+      `<label><span>${f.label}${f.unit ? `, ${f.unit}` : ""}</span>` +
+      `<span class="val" id="val_${f.name}">${f.value}</span></label>` +
+      `<div class="row">` +
+      `<input type="range" id="r_${f.name}" min="${f.min}" max="${f.max}" step="${f.step}" value="${f.value}">` +
+      `<input type="number" id="n_${f.name}" min="${f.min}" max="${f.max}" step="${f.step}" value="${f.value}">` +
+      `</div>`;
+    box.appendChild(div);
+    const r = div.querySelector("input[type=range]");
+    const n = div.querySelector("input[type=number]");
+    r.addEventListener("input", () => { n.value = r.value; $("val_" + f.name).textContent = r.value; });
+    n.addEventListener("input", () => { r.value = n.value; $("val_" + f.name).textContent = n.value; });
+  }
+}
+
+function collectParams() {
+  const params = {};
+  for (const f of fieldsOf(state.curId)) {
+    const n = document.getElementById("n_" + f.name);
+    if (n && n.value !== "") params[f.name] = +n.value;
+  }
+  return params;
+}
+
+// ---------- Симуляция на сервере ----------
+async function simulate() {
+  const params = collectParams();
+  state.lastFields[state.curId] = params;
+  const btn = $("simBtn");
+  btn.disabled = true;
+  $("simStatus").textContent = "считаю…";
+  try {
+    const body = { scene: state.curId };
+    for (const [k, v] of Object.entries(params)) body["p." + k] = v;
+    const resp = await fetch("/simulate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!resp.ok) throw new Error("HTTP " + resp.status);
+    const scene = await resp.json();
+    if (!scene.frames || !scene.frames.length) throw new Error("пустой прогон");
+    state.scenes[state.curId] = scene;
+    // Форму обновляем клампнутыми значениями с сервера (диапазоны — истина).
+    state.lastFields[state.curId] = Object.fromEntries(
+      scene.fields.map(f => [f.name, f.value]));
+    selectScene(state.curId);
+    // Автостарт: пользователь нажал «Симулировать» — хочет смотреть.
+    state.playing = true;
+    $("play").textContent = "⏸";
+    $("simStatus").textContent =
+      `готово: ${scene.nFrames} кадров, дрейф энергии ${scene.driftMax.toExponential(1)}`;
+  } catch (e) {
+    $("simStatus").textContent = "ошибка: " + e.message;
+  } finally {
+    btn.disabled = false;
+  }
+}
+$("simBtn").addEventListener("click", simulate);
+window.addEventListener("keydown", e => {
+  if (e.code === "Enter" && (e.ctrlKey || e.metaKey)) simulate();
+});
+
+// ---------- Цикл воспроизведения ----------
+function tick(ts) {
+  requestAnimationFrame(tick);
+  if (!state.playing || !state.cur) { state.lastTs = ts; return; }
+  const dt = Math.min((ts - state.lastTs) / 1000, 0.05);
+  state.lastTs = ts;
+  const fps = state.cur.fps;
+  state.frame += dt * fps * state.speed;
+  if (state.frame >= state.cur.frames.length - 1) {
+    state.frame = state.cur.frames.length - 1;
+    state.playing = false;
+    $("play").textContent = "▶";
+  }
+  draw();
+  drawEnergy();
+}
+requestAnimationFrame(tick);
+
+// ---------- Управление ----------
+$("play").addEventListener("click", togglePlay);
+function togglePlay() {
+  if (!state.cur) return;
+  if (!state.playing && state.frame >= state.cur.frames.length - 1) state.frame = 0;
+  state.playing = !state.playing;
+  $("play").textContent = state.playing ? "⏸" : "▶";
+}
+$("scrub").addEventListener("input", e => {
+  state.frame = e.target.value / 1000 * (state.cur.frames.length - 1);
+  draw(); drawEnergy();
+});
+let scrubActive = false;
+$("scrub").addEventListener("pointerdown", () => scrubActive = true);
+window.addEventListener("pointerup", () => scrubActive = false);
+$("speed").addEventListener("change", e => state.speed = +e.target.value);
+$("zoom").addEventListener("change", e => { state.zoom = +e.target.value; draw(); });
+$("reset").addEventListener("click", () => {
+  state.frame = 0; state.playing = false; state.zoom = 1; state.panX = 0; state.panY = 0;
+  $("zoom").value = "1"; $("play").textContent = "▶";
+  draw(); drawEnergy();
+});
+window.addEventListener("keydown", e => {
+  if (e.code === "Space") { e.preventDefault(); togglePlay(); }
+  if (e.code === "ArrowRight") state.frame = clamp(state.frame + state.cur.fps / 2, 0, state.cur.frames.length - 1);
+  if (e.code === "ArrowLeft") state.frame = clamp(state.frame - state.cur.fps / 2, 0, state.cur.frames.length - 1);
+  if (e.code === "Home") state.frame = 0;
+  if (e.code === "End") state.frame = state.cur.frames.length - 1;
+  draw(); drawEnergy();
+});
+// Пан: drag мышью по холсту
+let dragging = false, lastPX = 0, lastPY = 0;
+cv.addEventListener("pointerdown", e => { dragging = true; lastPX = e.clientX; lastPY = e.clientY; });
+window.addEventListener("pointerup", () => dragging = false);
+window.addEventListener("pointermove", e => {
+  if (!dragging || !state.cur) return;
+  const view = viewOf(state.cur);
+  const k = 2 * view.hw / state.zoom / cv.width;
+  state.panX -= (e.clientX - lastPX) * k;
+  state.panY += (e.clientY - lastPY) * k;
+  lastPX = e.clientX; lastPY = e.clientY;
+  draw();
+});
+// Колесо — зум (плавный, непрерывный)
+cv.addEventListener("wheel", e => {
+  e.preventDefault();
+  state.zoom = clamp(state.zoom * (e.deltaY < 0 ? 1.15 : 1 / 1.15), 0.1, 40);
+  draw();
+}, { passive: false });
+// Тач: pinch-зум двумя пальцами
+let pinch0 = 0, zoom0 = 1;
+cv.addEventListener("touchstart", e => {
+  if (e.touches.length === 2) {
+    pinch0 = Math.hypot(e.touches[0].clientX - e.touches[1].clientX,
+                        e.touches[0].clientY - e.touches[1].clientY);
+    zoom0 = state.zoom;
+  }
+}, { passive: true });
+cv.addEventListener("touchmove", e => {
+  if (e.touches.length === 2 && pinch0 > 0) {
+    const d = Math.hypot(e.touches[0].clientX - e.touches[1].clientX,
+                         e.touches[0].clientY - e.touches[1].clientY);
+    state.zoom = clamp(zoom0 * d / pinch0, 0.1, 40);
+    draw();
+  }
+}, { passive: true });
+
+// ---------- Инициализация ----------
+(function init() {
+  const tabs = $("tabs");
+  for (const id of SCENE_IDS) {
+    const b = document.createElement("button");
+    b.textContent = SCENE_TITLES[id];
+    b.dataset.id = id;
+    b.addEventListener("click", () => selectScene(id));
+    tabs.appendChild(b);
+  }
+  resize();
+  selectScene(SCENE_IDS[0]);
+  // Первая сцена — сразу посчитать, чтобы плеер не был пустым.
+  simulate();
+})();
+</script>
+</body>
+</html>

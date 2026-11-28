@@ -1,6 +1,7 @@
 // Юнит-тесты ядра на doctest: математика, интеграторы на аналитических задачах.
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest.h"
+#include <numbers>
 
 #include "phys/math_vec2.hpp"
 #include "phys/world.hpp"
@@ -8,6 +9,9 @@
 #include "phys/integrator_verlet.hpp"
 #include "phys/forces.hpp"
 #include "phys/render.hpp"
+#include "phys/json.hpp"
+#include "phys/exporter.hpp"
+#include <map>
 #include <cmath>
 #include <memory>
 
@@ -116,7 +120,7 @@ TEST_CASE("Двойная звезда: кинематика круговых о
     w.setIntegrator(std::make_unique<phys::VelocityVerlet>());
 
     const double dt = 1.0 / 2000.0;
-    const double T = 2.0 * M_PI / omega; // период
+    const double T = 2.0 * std::numbers::pi / omega; // период
     for (double t = 0.0; t < T; t += dt) w.step(dt);
 
     // После полного периода тела возвращаются в исходные точки (погрешность O(dt²)).
@@ -127,4 +131,59 @@ TEST_CASE("Двойная звезда: кинематика круговых о
     // Расстояние между телами постоянно и равно a.
     double dist = (w.bodies()[1].pos - w.bodies()[0].pos).len();
     CHECK(dist == doctest::Approx(a).epsilon(1e-3));
+}
+
+TEST_CASE("Мини-JSON: парсер запросов сервера") {
+    using namespace phys::json;
+    std::map<std::string, Value> out;
+
+    // Обычный запрос /simulate: сцена + параметры с префиксом.
+    CHECK(parseObject(R"({"scene":"stars","p.m1":3.5,"p.vFactor":0.6})", out));
+    CHECK(*std::get_if<std::string>(&out["scene"]) == "stars");
+    CHECK(asNumber(out["p.m1"]) == doctest::Approx(3.5));
+    CHECK(asNumber(out["p.vFactor"]) == doctest::Approx(0.6));
+
+    // Пустой объект, пробелы, bool/null, целые и экспонента.
+    CHECK(parseObject("  {  }  ", out));
+    CHECK(out.empty());
+    CHECK(parseObject(R"({"a":true,"b":null,"c":-1.5e2})", out));
+    CHECK(asNumber(out["a"]) == 1.0);
+    CHECK(asNumber(out["c"]) == doctest::Approx(-150.0));
+
+    // Строки с экранированием.
+    CHECK(parseObject(R"({"k":"a\"b\\c"})", out));
+    CHECK(*std::get_if<std::string>(&out["k"]) == "a\"b\\c");
+
+    // Синтаксические ошибки отклоняются.
+    CHECK_FALSE(parseObject("{\"scene\":}", out));        // нет значения
+    CHECK_FALSE(parseObject("{\"scene\" \"stars\"}", out)); // нет двоеточия
+    CHECK_FALSE(parseObject("[1,2,3]", out));             // не объект
+    CHECK_FALSE(parseObject("{\"k\":1", out));            // нет закрытия
+    CHECK_FALSE(parseObject("мусор", out));
+}
+
+TEST_CASE("Экспортёр: JSON сцены валиден и физика сходится") {
+    using namespace phys;
+    World world;
+    auto meta = scenes::buildBinaryStars(world);
+    const std::string json = exportSceneJson(meta, world);
+
+    // Валидность: скобки/ключи на месте, дрейф энергии записан.
+    CHECK(json.find("\"id\": \"stars\"") != std::string::npos);
+    CHECK(json.find("\"frames\": [") != std::string::npos);
+    CHECK(json.find("\"E0\": ") != std::string::npos);
+    CHECK(json.find("\"driftMax\": ") != std::string::npos);
+    // Круговая орбита: E0 = -G·m1·m2/(2a) = -0.25 (теорема вириала).
+    CHECK(json.find("\"E0\": -0.25") != std::string::npos);
+
+    // Параметры клампятся по диапазонам полей (buildScene — точка входа
+    // сервера: «сломать» симуляцию кривым вводом нельзя).
+    World w2;
+    scenes::SceneMeta m2;
+    CHECK(scenes::buildScene("stars", {{"m1", 1e9}, {"vFactor", -5.0}}, w2, m2));
+    double m1Actual = 0.0;
+    for (const auto& f : m2.fields)
+        if (f.name == "m1") m1Actual = f.value;
+    CHECK(m1Actual <= 10.0);   // кламп по max
+    CHECK(m1Actual >= 0.5);    // кламп по min
 }
