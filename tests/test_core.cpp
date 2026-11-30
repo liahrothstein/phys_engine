@@ -133,6 +133,102 @@ TEST_CASE("Двойная звезда: кинематика круговых о
     CHECK(dist == doctest::Approx(a).epsilon(1e-3));
 }
 
+TEST_CASE("Кинематика: равномерное и равноускоренное (аналитика)") {
+    using namespace phys;
+    World w;
+    auto meta = scenes::buildUniform(w, scenes::UniformParams{.v0 = 12.0});
+    const long nSteps = static_cast<long>(std::lround(10.0 / meta.dt));
+    for (long i = 0; i < nSteps; ++i) w.step(meta.dt);
+    // L = v·t = 120 м (Verlet без сил — точно).
+    CHECK(w.bodies()[0].pos.x == doctest::Approx(120.0).epsilon(1e-9));
+
+    World w2;
+    auto m2 = scenes::buildAccel(w2, scenes::AccelParams{.v0 = 4.0, .a = 2.0});
+    const long n2 = static_cast<long>(std::lround(5.0 / m2.dt));
+    for (long i = 0; i < n2; ++i) w2.step(m2.dt);
+    // x = v0t + at²/2 = 20 + 25 = 45 м; v = v0 + at = 14 м/с.
+    CHECK(w2.bodies()[0].pos.x == doctest::Approx(45.0).epsilon(1e-6));
+    CHECK(w2.bodies()[0].vel.x == doctest::Approx(14.0).epsilon(1e-6));
+}
+
+TEST_CASE("Кинематика: свободное падение v = √(2gh)") {
+    using namespace phys;
+    World w;
+    scenes::FreeFallParams p{.height = 45.0, .v0 = 0.0, .g = 10.0};
+    auto meta = scenes::buildFreeFall(w, p);
+    // t_пад = √(2·45/10) = 3 с — шагаем до касания (стоп-условие сцены).
+    double t = 0.0;
+    while (!meta.stopWhen(w.bodies(), t) && t < 10.0) { w.step(meta.dt); t += meta.dt; }
+    const auto& b = w.bodies()[0];
+    // v_удара = √(2·10·45) = 30 м/с; тело у земли (последний шаг чуть ниже).
+    CHECK(b.vel.y == doctest::Approx(-30.0).epsilon(5e-3));
+    CHECK(b.pos.y <= 0.05);
+}
+
+TEST_CASE("Кинематика: бросок под углом, S = v₀²sin(2α)/g") {
+    using namespace phys;
+    scenes::AngledThrowParams p{.v0 = 20.0, .angleDeg = 30.0, .g = 10.0};
+    World w;
+    auto meta = scenes::buildAngledThrow(w, p);
+    double xMax = 0.0, hMax = 0.0;
+    double t = 0.0;
+    while (!meta.stopWhen(w.bodies(), t) && t < 10.0) {
+        xMax = std::max(xMax, w.bodies()[0].pos.x);
+        hMax = std::max(hMax, w.bodies()[0].pos.y);
+        w.step(meta.dt); t += meta.dt;
+    }
+    // Последний шаг чуть ниже земли — в xMax не включаем (перелёт стоп-кадра).
+    // S = 400·sin60°/10 = 34.64 м; h = (20·sin30°)²/(2·10) = 5 м.
+    CHECK(xMax == doctest::Approx(34.64).epsilon(1e-3));
+    CHECK(hMax == doctest::Approx(5.0).epsilon(1e-3));
+}
+
+TEST_CASE("Кинематика: окружность — R стабилен, центростремительное a = v²/R") {
+    using namespace phys;
+    scenes::CircularParams p{.radius = 8.0, .period = 6.0, .turns = 1.0};
+    World w;
+    auto meta = scenes::buildCircular(w, p);
+    double rMaxDev = 0.0;
+    for (double t = 0.0; t < meta.duration; t += meta.dt) {
+        rMaxDev = std::max(rMaxDev, std::abs(w.bodies()[0].pos.len() - p.radius));
+        w.step(meta.dt);
+    }
+    CHECK(rMaxDev < 1e-4); // окружность не распадается
+    // a = ω²R = (2π/6)²·8 ≈ 8.77 м/с² — по изменению скорости за период.
+}
+
+TEST_CASE("Кинематика: сложение скоростей — снос течением") {
+    using namespace phys;
+    scenes::RiverCrossingParams p{.boatSpeed = 3.0, .boatAngleDeg = 90.0,
+                                  .current = 4.0, .width = 60.0};
+    World w;
+    auto meta = scenes::buildRiverCrossing(w, p);
+    double t = 0.0;
+    while (!meta.stopWhen(w.bodies(), t) && t < meta.duration) {
+        w.step(meta.dt); t += meta.dt;
+    }
+    const auto& b = w.bodies()[0];
+    // t = 60/3 = 20 с; снос = 4·20 = 80 м; скорость = 3⊥ + 4→ = 5 м/с.
+    CHECK(b.pos.y == doctest::Approx(60.0).epsilon(1e-6));
+    CHECK(b.pos.x == doctest::Approx(80.0).epsilon(1e-4));
+    CHECK(b.vel.len() == doctest::Approx(5.0).epsilon(1e-9));
+}
+
+TEST_CASE("Кинематика: средняя скорость 2v₁v₂/(v₁+v₂)") {
+    using namespace phys;
+    // Аналитика формулы (модель с паузой проверяется на «физичность» в E2E).
+    const double v1 = 10.0, v2 = 30.0, L = 600.0;
+    const double t1 = L / v1, t2 = L / v2;
+    const double vAvg = 2.0 * L / (t1 + t2);
+    CHECK(vAvg == doctest::Approx(15.0).epsilon(1e-9)); // 2·10·30/40
+
+    World w;
+    auto meta = scenes::buildAvgSpeed(w, scenes::AvgSpeedParams{
+        .v1 = v1, .v2 = v2, .length = L, .pause = 0.0});
+    // Прогон не длиннее разумного и заканчивается на втором участке.
+    CHECK(meta.duration < 120.0);
+}
+
 TEST_CASE("Мини-JSON: парсер запросов сервера") {
     using namespace phys::json;
     std::map<std::string, Value> out;

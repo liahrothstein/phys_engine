@@ -59,7 +59,10 @@ void usage() {
         "  physengine demo [--outdir DIR]        демо «двойная звезда» (PNG+CSV)\n"
         "  physengine export <сцена> <out.json>  траектории сцены в JSON\n"
         "  physengine serve [--port N]           интерактивный UI (N=0 — авто)\n"
-        "сцены: stars | oscillator | ballistics\n");
+        "сцены: кинематика — uniform | avg_speed | accel | decel |\n"
+        "       uturn | free_fall | horiz_throw | angled_throw |\n"
+        "       river_crossing | circular\n"
+        "       механика — stars | oscillator | ballistics\n");
 }
 
 } // namespace

@@ -30,16 +30,51 @@ struct ParamField {
     double min = 0.0, max = 1.0, step = 1.0, value = 0.0;
 };
 
+// Строка блока «Теория»: формула + расшифровка величин.
+struct FormulaNote {
+    std::string formula; // например "v = v₀ + at"
+    std::string meaning; // «v — конечная скорость, м/с; …»
+};
+
+// Что рисовать поверх сцены (кроме тел и следов).
+enum class Overlay {
+    None,          // чистая сцена
+    Ground,        // линия земли y=0 со штриховкой (броски, падение)
+    River,         // берега реки: линия y=0 (старт) и y=riverWidth (финиш)
+    CircleAxes,    // центр окружности + радиус-линия к телу (окружность)
+};
+
 struct SceneMeta {
-    std::string id;        // stars | oscillator | ballistics
-    std::string title;     // имя вкладки
+    std::string id;        // uniform | avg_speed | accel | free_fall | ...
+    std::string title;     // имя вкладки-подраздела
+    std::string section;   // id раздела: kinematics | mechanics
     std::string subtitle;  // метод и параметры (строкой)
     std::string notes;     // что наблюдать в прогоне
+    std::string theory;    // краткая теория (абзац, для панели «Теория»)
+    std::vector<FormulaNote> formulas; // формулы темы
     std::string integrator;
     double dt = 1.0 / 240.0;
     double duration = 10.0;
     int sampleEvery = 4;   // базовый кадр каждые N шагов (экспорт может увеличить)
-    bool hasGround = false; // рисовать линию земли y = 0
+    Overlay overlay = Overlay::None;
+    double riverWidth = 0.0;   // Overlay::River: ширина реки, м
+    bool showVelocity = false; // стрелка скорости у каждого тела
+    bool showAccel = false;    // стрелка ускорения (для равноускоренного/окружности)
+    std::string accelSymbol = "a"; // подпись ускорения: "a" или "g" (тяготение)
+    // Метка запуска (броски): вектор v₀ в точке старта + дуга угла α.
+    // v0 <= 0 — метка не рисуется; angleDeg — угол вектора к горизонту
+    // (0 = чисто горизонтальный бросок, дуга угла не рисуется).
+    double launchV0 = 0.0;
+    double launchAngleDeg = 0.0;
+    // Вертикальные линии-разделители (средняя скорость: граница двух
+    // участков пути): x-координата в мире + подпись над линией.
+    std::vector<std::pair<double, std::string>> markers;
+    // Overlay::CircleAxes: точный центр окружности в мире. NaN — UI
+    // оценивает сам (средним по кадрам; при нецелом числе оборотов
+    // оценка смещена, поэтому сцена задаёт центр явно).
+    double circleCenterX = 0.0;
+    double circleCenterY = 0.0;
+    double circleRadius = 0.0; // 0 — UI возьмёт из кадра 0
     std::vector<BodyMeta> bodies;
     std::vector<std::pair<int, int>> springs; // зигзаг-пружины (индексы тел)
     std::vector<ParamField> fields; // редактируемые параметры (форма UI)
@@ -49,7 +84,107 @@ struct SceneMeta {
     std::function<bool(const std::vector<Body>&, double t)> stopWhen;
 };
 
+// Каталог разделов для UI: id → заголовок. Раздел = верхний уровень
+// вкладок, сцена внутри раздела = подраздел. Порядок — порядок в UI.
+struct SectionInfo {
+    std::string id;
+    std::string title;
+};
+
+inline std::vector<SectionInfo> sections() {
+    return {
+        {"kinematics", "Кинематика"},
+        {"mechanics", "Механика"},
+    };
+}
+
+inline std::string sectionTitle(const std::string& sectionId) {
+    for (const auto& s : sections())
+        if (s.id == sectionId) return s.title;
+    return sectionId;
+}
+
 // --- Параметры сцен (СИ, если не указано иное). duration = 0 — авто. ---
+
+// == Раздел «Кинематика» (подготовка к ЦТ) ==
+
+// Равномерное прямолинейное движение: L = v·t.
+struct UniformParams {
+    double v0 = 10.0;            // скорость, м/с
+    double duration = 0.0;       // с; 0 = 12 с
+};
+
+// Средняя скорость пути: v_ср = L_общ / t_общ (два участка с разными v).
+struct AvgSpeedParams {
+    double v1 = 10.0;            // скорость 1-й половины пути, м/с
+    double v2 = 30.0;            // скорость 2-й половины пути, м/с
+    double length = 600.0;       // длина одного участка, м
+    double pause = 0.0;          // остановка между участками, с
+};
+
+// Равноускоренное прямолинейное движение: v = v₀ + at, S = v₀t + at²/2.
+struct AccelParams {
+    double v0 = 5.0;             // начальная скорость, м/с
+    double a = 2.0;              // ускорение, м/с²
+    double duration = 0.0;       // с; 0 = до полной остановки + запас
+};
+
+// Равнозамедленное движение: a против v₀, движение ДО ПОЛНОЙ
+// ОСТАНОВКИ (сила выключается при v = 0 — без разворота).
+// t_ост = v₀/a, тормозной путь S = v₀²/(2a).
+struct DecelParams {
+    double v0 = 20.0;            // начальная скорость, м/с
+    double a = 4.0;              // тормозное ускорение (a > 0), м/с²
+};
+
+// Движение с разворотом: торможение до остановки, затем разгон
+// в обратную сторону той же силой. v(t) = v₀ − at на всём отрезке,
+// путь и перемещение различаются после точки разворота.
+struct UTurnParams {
+    double v0 = 15.0;            // начальная скорость, м/с
+    double a = 3.0;              // ускорение (a > 0), м/с²
+    double duration = 0.0;       // с; 0 = авто (разворот + разгон назад)
+};
+
+// Свободное падение по вертикали: h = gt²/2, v = √(2gh).
+struct FreeFallParams {
+    double height = 20.0;        // высота, м
+    double v0 = 0.0;             // начальная скорость (±, вверх/вниз), м/с
+    double g = 9.81;             // м/с²
+};
+
+// Горизонтальный бросок: t_пад = √(2h/g), S = v₀·t_пад.
+struct HorizThrowParams {
+    double v0 = 15.0;            // горизонтальная скорость, м/с
+    double height = 20.0;        // высота броска, м
+    double g = 9.81;             // м/с²
+};
+
+// Бросок под углом к горизонту (с земли на землю):
+// S = v₀²·sin(2α)/g, h_max = (v₀·sin α)²/(2g).
+struct AngledThrowParams {
+    double v0 = 25.0;            // начальная скорость, м/с
+    double angleDeg = 40.0;      // угол к горизонту, °
+    double g = 9.81;             // м/с²
+};
+
+// Сложение скоростей: переправа через реку. v_абс = v_отн + v_пер;
+// снос/traектория зависит от курсового угла лодки.
+struct RiverCrossingParams {
+    double boatSpeed = 4.0;      // скорость лодки относительно воды, м/с
+    double boatAngleDeg = 90.0;  // курс лодки (90° — поперёк реки), °
+    double current = 2.0;        // скорость течения, м/с
+    double width = 100.0;        // ширина реки, м
+};
+
+// Равномерное движение по окружности: v = 2πR/T, a = v²/R.
+struct CircularParams {
+    double radius = 8.0;         // радиус, м
+    double period = 6.0;         // период обращения, с
+    double turns = 1.6;          // сколько оборотов показать
+};
+
+// == Раздел «Механика» (демо движка) ==
 
 // Двойная звезда: vFactor — множитель к круговой скорости (1 = круговая
 // орбита, < 1 — эллипс с падением к периболю, до 1.2 — вытянутый эллипс).
@@ -84,12 +219,30 @@ struct BalParams {
 // Значения из формы (карта может быть неполной или пустой) → параметры
 // сцены. Числа клампятся по диапазонам meta.fields соответствующей сборки,
 // поэтому сборка с дефолтами — единственный источник диапазонов.
+UniformParams makeUniformParams(const std::map<std::string, double>& in);
+AvgSpeedParams makeAvgSpeedParams(const std::map<std::string, double>& in);
+AccelParams makeAccelParams(const std::map<std::string, double>& in);
+FreeFallParams makeFreeFallParams(const std::map<std::string, double>& in);
+HorizThrowParams makeHorizThrowParams(const std::map<std::string, double>& in);
+AngledThrowParams makeAngledThrowParams(const std::map<std::string, double>& in);
+RiverCrossingParams makeRiverCrossingParams(const std::map<std::string, double>& in);
+CircularParams makeCircularParams(const std::map<std::string, double>& in);
 StarsParams makeStarsParams(const std::map<std::string, double>& in);
 OscParams makeOscParams(const std::map<std::string, double>& in);
 BalParams makeBalParams(const std::map<std::string, double>& in);
 
 // Сборки сцен: настраивают World и возвращают мета-описание с фактическими
 // значениями параметров (диапазоны полей формы — здесь же).
+SceneMeta buildUniform(World& w, const UniformParams& p = {});
+SceneMeta buildAvgSpeed(World& w, const AvgSpeedParams& p = {});
+SceneMeta buildAccel(World& w, const AccelParams& p = {});
+SceneMeta buildDecel(World& w, const DecelParams& p = {});
+SceneMeta buildUTurn(World& w, const UTurnParams& p = {});
+SceneMeta buildFreeFall(World& w, const FreeFallParams& p = {});
+SceneMeta buildHorizThrow(World& w, const HorizThrowParams& p = {});
+SceneMeta buildAngledThrow(World& w, const AngledThrowParams& p = {});
+SceneMeta buildRiverCrossing(World& w, const RiverCrossingParams& p = {});
+SceneMeta buildCircular(World& w, const CircularParams& p = {});
 SceneMeta buildBinaryStars(World& w, const StarsParams& p = {});
 SceneMeta buildOscillator(World& w, const OscParams& p = {});
 SceneMeta buildBallistics(World& w, const BalParams& p = {});
@@ -99,9 +252,15 @@ SceneMeta buildBallistics(World& w, const BalParams& p = {});
 bool buildScene(const std::string& id, const std::map<std::string, double>& params,
                 World& world, SceneMeta& meta);
 
-// Порядок сцен в UI (вкладки).
+// Все сцены в порядке UI (разделы — sections(), сцены внутри — подряд).
 inline std::vector<std::string> sceneIds() {
-    return {"stars", "oscillator", "ballistics"};
+    return {
+        // Кинематика
+        "uniform", "avg_speed", "accel", "decel", "uturn", "free_fall",
+        "horiz_throw", "angled_throw", "river_crossing", "circular",
+        // Механика
+        "stars", "oscillator", "ballistics",
+    };
 }
 
 } // namespace phys::scenes

@@ -98,13 +98,14 @@ serve: $(CLI)
 # RT-плеер: экспорт всех сцен в JSON + сборка самодостаточного HTML
 # (tools/make_viewer.py, зависимости — только python). Открывается
 # двойным кликом, работает офлайн, физика — та же, что в demo/MP4.
+SCN_FILES = $(addprefix $(OUT)/rt/,$(addsuffix .json,$(SCENES)))
+SCENES = uniform avg_speed accel decel uturn free_fall horiz_throw \
+         angled_throw river_crossing circular stars oscillator ballistics
+
 viewer: $(CLI)
 	@$(MKDIR) $(OUT)/rt
-	$(CLI) export stars $(OUT)/rt/stars.json
-	$(CLI) export oscillator $(OUT)/rt/oscillator.json
-	$(CLI) export ballistics $(OUT)/rt/ballistics.json
-	$(PY) tools/make_viewer.py $(OUT)/rt/stars.json $(OUT)/rt/oscillator.json \
-	  $(OUT)/rt/ballistics.json -o $(OUT)/rt/viewer.html
+	@set -e; for s in $(SCENES); do $(CLI) export $$s $(OUT)/rt/$$s.json; done
+	$(PY) tools/make_viewer.py $(SCN_FILES) -o $(OUT)/rt/viewer.html
 	@echo "плеер: $(OUT)/rt/viewer.html (открыть в браузере)"
 
 demo_clean:

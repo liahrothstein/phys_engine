@@ -38,28 +38,81 @@ std::string exportSceneJson(const scenes::SceneMeta& meta, World& world,
                             const ExportOpts& opts) {
     std::string f;
     f.reserve(1 << 16);
+    // Буфер под строки меты с русскими подписями (UTF-8: до 4 байт/символ,
+    // поэтому 64 мало — snprintf молча резал бы посреди символа).
+    char buf[1024];
 
     f += "{\n\"id\": \"";
     f += esc(meta.id);
     f += "\",\n\"title\": \"";
     f += esc(meta.title);
+    f += "\",\n\"section\": \"";
+    f += esc(meta.section);
     f += "\",\n\"subtitle\": \"";
     f += esc(meta.subtitle);
     f += "\",\n\"notes\": \"";
     f += esc(meta.notes);
-    f += "\",\n\"integrator\": \"";
+    f += "\",\n\"theory\": \"";
+    f += esc(meta.theory);
+    f += "\",\n\"formulas\": [\n";
+    for (size_t i = 0; i < meta.formulas.size(); ++i) {
+        std::snprintf(buf, sizeof(buf),
+                      "  {\"formula\": \"%s\", \"meaning\": \"%s\"}%s\n",
+                      esc(meta.formulas[i].formula).c_str(),
+                      esc(meta.formulas[i].meaning).c_str(),
+                      i + 1 < meta.formulas.size() ? "," : "");
+        f += buf;
+    }
+    f += "],\n\"integrator\": \"";
     f += esc(meta.integrator);
     f += "\",\n\"dt\": ";
-    // Буфер под строки меты с русскими подписями (UTF-8: до 4 байт/символ,
-    // поэтому 64 мало — snprintf молча резал бы посреди символа).
-    char buf[1024];
     std::snprintf(buf, sizeof(buf), "%.10g", meta.dt);
     f += buf;
     f += ",\n\"fps\": ";
-    std::snprintf(buf, sizeof(buf), "%.10g", 1.0 / (meta.dt * opts.sampleEvery));
+    const int everyFps = std::max(opts.sampleEvery, meta.sampleEvery);
+    std::snprintf(buf, sizeof(buf), "%.10g", 1.0 / (meta.dt * everyFps));
     f += buf;
-    f += ",\n\"hasGround\": ";
-    f += meta.hasGround ? "true" : "false";
+    f += ",\n\"overlay\": \"";
+    switch (meta.overlay) {
+    case scenes::Overlay::Ground:     f += "ground"; break;
+    case scenes::Overlay::River:      f += "river";  break;
+    case scenes::Overlay::CircleAxes: f += "circle"; break;
+    default:                          f += "none";   break;
+    }
+    f += "\"";
+    f += ",\n\"riverWidth\": ";
+    std::snprintf(buf, sizeof(buf), "%.10g", meta.riverWidth);
+    f += buf;
+    f += ",\n\"showVelocity\": ";
+    f += meta.showVelocity ? "true" : "false";
+    f += ",\n\"showAccel\": ";
+    f += meta.showAccel ? "true" : "false";
+    f += ",\n\"accelSymbol\": \"";
+    f += esc(meta.accelSymbol);
+    f += "\"";
+    f += ",\n\"launchV0\": ";
+    std::snprintf(buf, sizeof(buf), "%.10g", meta.launchV0);
+    f += buf;
+    f += ",\n\"launchAngleDeg\": ";
+    std::snprintf(buf, sizeof(buf), "%.10g", meta.launchAngleDeg);
+    f += buf;
+    f += ",\n\"circleCenter\": [";
+    std::snprintf(buf, sizeof(buf), "%.10g,%.10g",
+                  meta.circleCenterX, meta.circleCenterY);
+    f += buf;
+    f += "]";
+    f += ",\n\"circleRadius\": ";
+    std::snprintf(buf, sizeof(buf), "%.10g", meta.circleRadius);
+    f += buf;
+    f += ",\n\"markers\": [";
+    for (size_t i = 0; i < meta.markers.size(); ++i) {
+        std::snprintf(buf, sizeof(buf), "%s[%.10g,\"", i ? "," : "",
+                      meta.markers[i].first);
+        f += buf;
+        f += esc(meta.markers[i].second);
+        f += "\"]";
+    }
+    f += "]";
     f += ",\n\"springs\": [";
     for (size_t i = 0; i < meta.springs.size(); ++i) {
         std::snprintf(buf, sizeof(buf), "%s[%d,%d]", i ? "," : "",
@@ -106,8 +159,14 @@ std::string exportSceneJson(const scenes::SceneMeta& meta, World& world,
         f += buf;
         for (int i = 0; i < nBodies; ++i) {
             const auto& b = world.bodies()[i];
-            // Кадр приземления: тело ниже земли рисуем на уровне земли.
-            double y = (meta.hasGround && b.pos.y < 0.0) ? 0.0 : b.pos.y;
+            // Кадр приземления/причаливания: тело ниже земли рисуем на
+            // уровне земли; при реке — зажимаем между берегами.
+            double y = b.pos.y;
+            if (meta.overlay == scenes::Overlay::Ground && y < 0.0) y = 0.0;
+            if (meta.overlay == scenes::Overlay::River) {
+                if (y < 0.0) y = 0.0;
+                if (y > meta.riverWidth) y = meta.riverWidth;
+            }
             if (i) f += ",";
             f += "[";
             pf(f, b.pos.x); f += ",";
@@ -126,20 +185,30 @@ std::string exportSceneJson(const scenes::SceneMeta& meta, World& world,
 
     double t = 0.0;
     bool stopped = false;
+    long stepIdx = 0;      // счётчик шагов интегратора (не кадров!)
+    long framesWritten = 0;
+    // Шаг дискретизации кадров: из меты сцены (dt и sampleEvery согласованы
+    // сборкой: 1/240·4 = 1/480·8 = 60 к/с). Внешний opts может только
+    // увеличить прореживание (меньше кадров для офлайн-плеера).
+    const int every = std::max(opts.sampleEvery, meta.sampleEvery);
     for (; t <= meta.duration + 1e-9 && !stopped; t += meta.dt) {
         if (meta.stopWhen && meta.stopWhen(world.bodies(), t)) {
             writeFrame(t); // кадр приземления
+            ++framesWritten;
             stopped = true;
             break;
         }
-        if (frameIdx % opts.sampleEvery == 0) writeFrame(t);
+        if (stepIdx % every == 0) {
+            writeFrame(t);
+            ++framesWritten;
+        }
         world.step(meta.dt);
-        ++frameIdx;
+        ++stepIdx;
     }
 
     std::snprintf(buf, sizeof(buf),
                   "\n],\n\"E0\": %.10g,\n\"driftMax\": %.3e,\n\"nFrames\": %ld\n}\n",
-                  E0, driftMax, frameIdx);
+                  E0, driftMax, framesWritten);
     f += buf;
     return f;
 }

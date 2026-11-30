@@ -28,12 +28,23 @@
   }
   header h1 { font-size: 1.05rem; font-weight: 600; letter-spacing: .3px; }
   header .sub { font-size: .78rem; color: var(--dim); }
-  .tabs { display: flex; gap: 6px; margin-left: auto; flex-wrap: wrap; }
-  .tabs button {
+  /* Двухуровневые вкладки: разделы (строка 1) + подразделы (строка 2) */
+  .seclines { margin-left: auto; display: flex; flex-direction: column; gap: 4px; }
+  .sections { display: flex; gap: 6px; flex-wrap: wrap; }
+  .sections button {
     background: none; border: 1px solid var(--line); color: var(--dim);
-    padding: 5px 12px; border-radius: 18px; cursor: pointer; font-size: .8rem;
+    padding: 4px 12px; border-radius: 16px; cursor: pointer; font-size: .8rem;
+    font-weight: 600;
   }
-  .tabs button.active { border-color: var(--accent); color: var(--accent2); background: #1a2542; }
+  .sections button.active { border-color: var(--accent); color: var(--accent2); background: #1a2542; }
+  .scenes { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+  .scenes button {
+    background: none; border: none; color: var(--dim);
+    padding: 3px 10px; border-radius: 14px; cursor: pointer; font-size: .76rem;
+  }
+  .scenes button:hover { color: var(--text); }
+  .scenes button.active { color: var(--accent2); background: #1a2542; }
+  .scenes button.notSimulated { color: var(--dim); opacity: .6; }
 
   main { flex: 1; display: flex; min-height: 0; }
   #stage { flex: 1; display: flex; flex-direction: column; min-width: 0; }
@@ -140,9 +151,55 @@
   #einfo { font-size: .72rem; color: var(--dim); padding: 8px 14px 12px; line-height: 1.6;
     font-variant-numeric: tabular-nums; }
 
+  /* Модальная панель «Теория» */
+  #theoryOverlay {
+    position: fixed; inset: 0; background: rgba(5,8,18,.72);
+    display: none; align-items: center; justify-content: center; z-index: 50;
+    padding: 20px;
+  }
+  #theoryOverlay.open { display: flex; }
+  #theoryBox {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+    max-width: 640px; width: 100%; max-height: 84vh; overflow-y: auto;
+    padding: 22px 26px;
+  }
+  #theoryBox h3 { font-size: 1.02rem; margin-bottom: 10px; color: var(--accent2); }
+  #theoryBox p { font-size: .86rem; line-height: 1.65; margin-bottom: 14px; }
+  #theoryBox .frm { margin: 10px 0; padding: 9px 13px;
+    background: var(--panel2); border-left: 3px solid var(--accent);
+    border-radius: 0 8px 8px 0; }
+  #theoryBox .frm .f { font-size: .95rem; color: var(--accent2); font-weight: 600;
+    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; }
+  /* Векторная стрелка над буквой: как v⃗ в учебнике. Линия + шеврон
+     над глифом, не сдвигает строку (позиционирование абсолютное). */
+  #theoryBox .f i.vec, header .sub i.vec { position: relative;
+    font-style: italic; padding: 0 1px; margin-right: 1px; }
+  #theoryBox .f i.vec::after, header .sub i.vec::after { content: ""; position: absolute;
+    left: 8%; right: 8%; top: -0.28em; height: .46em;
+    border-top: 1.5px solid currentColor;
+    clip-path: polygon(0 0, 100% 0, 100% 40%, 78% 100%, 70% 35%, 0 35%); }
+  #theoryBox .frm .m { display: block; font-size: .76rem; color: var(--dim);
+    margin-top: 3px; line-height: 1.5; }
+  #theoryClose {
+    margin-top: 6px; background: none; border: 1px solid var(--line);
+    color: var(--dim); border-radius: 6px; padding: 6px 14px;
+    font-size: .8rem; cursor: pointer; float: right;
+  }
+  #theoryClose:hover { color: var(--text); border-color: var(--accent); }
+  #theoryBtn {
+    background: none; border: 1px solid var(--line); color: var(--warn);
+    border-radius: 6px; padding: 4px 12px; font-size: .78rem; cursor: pointer;
+    margin-left: auto;
+  }
+  #theoryBtn:hover { border-color: var(--warn); }
+
   @media (max-width: 860px) {
     main { flex-direction: column; }
-    #params { width: 100%; max-height: 220px; border-right: none;
+    /* Естественная высота + скролл самой колонки main: раньше params
+       скроллился внутри (max-height 220), а aside с графиками срезался
+       overflow:hidden — на телефоне графики были недостижимы */
+    main { overflow-y: auto; }
+    #params { width: 100%; max-height: none; border-right: none;
       border-bottom: 1px solid var(--line); }
     #fields { display: flex; flex-wrap: wrap; gap: 4px 16px; }
     .field { flex: 1 1 150px; margin: 5px 0; }
@@ -152,6 +209,11 @@
     #eplot { flex: 1; height: auto; }
     #einfo { width: 130px; display: flex; flex-direction: column; justify-content: center; }
     #notes { display: none; }
+    /* Мобильная колонка: параметры (220) + графики (130) съедали высоту
+       main — stage оставалось ~99px, и #canvasWrap (flex:1) схлопывался
+       в 0: сцена на телефоне была невидима. Минимальная высота канвасу;
+       графики при нехватке высоты уходят под скролл-край — сцена важнее */
+    #canvasWrap { min-height: 220px; }
   }
 </style>
 </head>
@@ -159,12 +221,24 @@
 <header>
   <h1>physengine · лаборатория</h1>
   <span class="sub" id="sceneSub">загрузка…</span>
-  <nav class="tabs" id="tabs"></nav>
+  <div class="seclines">
+    <nav class="sections" id="sections"></nav>
+    <nav class="scenes" id="tabs"></nav>
+  </div>
 </header>
+<div id="theoryOverlay">
+  <div id="theoryBox">
+    <h3 id="theoryTitle"></h3>
+    <p id="theoryText"></p>
+    <div id="theoryFormulas"></div>
+    <button id="theoryClose">закрыть ✕</button>
+  </div>
+</div>
 <main>
   <section id="params">
     <h2>Параметры</h2>
     <div id="fields"></div>
+    <button id="theoryBtn">📖 Теория и формулы</button>
     <button id="simBtn" title="Ctrl+Enter">▶ Симулировать</button>
     <div id="simStatus"></div>
   </section>
@@ -203,7 +277,7 @@
     </div>
   </div>
   <aside>
-    <h2>Полная энергия E(t)</h2>
+    <h2>Скорость и координата</h2>
     <canvas id="eplot"></canvas>
     <div id="einfo"></div>
   </aside>
@@ -211,12 +285,29 @@
 
 <script>
 "use strict";
-// ---------- Каталог сцен (с сервера при загрузке страницы) ----------
-// Сцены известны заранее (те же id, что в src/scenes.cpp); дефолтные
-// значения полей приходят с сервера в первом ответе /simulate.
-const SCENE_IDS = ["stars", "oscillator", "ballistics"];
-const SCENE_TITLES = { stars: "Двойная звезда", oscillator: "Пружинный осциллятор",
-                       ballistics: "Баллистика с сопротивлением" };
+// ---------- Каталог разделов и подразделов (те же id, что в scenes.cpp) ----------
+// Каждая запись: [id, заголовок подраздела, id раздела]. Порядок = порядок UI.
+const CATALOG = [
+  ["uniform",       "Равномерное движение",      "kinematics"],
+  ["avg_speed",     "Средняя скорость",          "kinematics"],
+  ["accel",         "Равноускоренное движение",  "kinematics"],
+  ["decel",         "Равнозамедленное движение", "kinematics"],
+  ["uturn",         "Движение с разворотом",     "kinematics"],
+  ["free_fall",     "Свободное падение",         "kinematics"],
+  ["horiz_throw",   "Горизонтальный бросок",     "kinematics"],
+  ["angled_throw",  "Бросок под углом",          "kinematics"],
+  ["river_crossing","Сложение скоростей (река)", "kinematics"],
+  ["circular",      "Движение по окружности",    "kinematics"],
+  ["stars",         "Двойная звезда",            "mechanics"],
+  ["oscillator",    "Пружинный осциллятор",      "mechanics"],
+  ["ballistics",    "Баллистика с сопротивлением","mechanics"],
+];
+const SECTIONS = [
+  ["kinematics", "Кинематика"],
+  ["mechanics",  "Механика"],
+];
+const SCENE_IDS = CATALOG.map(e => e[0]);
+const sectionOf = id => (CATALOG.find(e => e[0] === id) || [,, ""])[2];
 const state = {
   scenes: {},          // id → данные плеера (последняя симуляция)
   curId: null,         // активная сцена
@@ -249,9 +340,27 @@ function viewOf(scene) {
       if (b[0] < minX) minX = b[0]; if (b[0] > maxX) maxX = b[0];
       if (b[1] < minY) minY = b[1]; if (b[1] > maxY) maxY = b[1];
     }
+  // Вырожденная ось (вертикальное падение: x всё время ≈ 0) — расширяем
+  // до разумной ширины от высоты, иначе масштаб и сетка ломаются.
+  if (maxX - minX < 1e-3) {
+    const midX = (minX + maxX) / 2;
+    const fallback = Math.max((maxY - minY) * 0.25, 2.0);
+    minX = midX - fallback; maxX = midX + fallback;
+  }
+  if (maxY - minY < 1e-3) {
+    const midY = (minY + maxY) / 2;
+    const fallback = Math.max((maxX - minX) * 0.25, 2.0);
+    minY = midY - fallback; maxY = midY + fallback;
+  }
   const pad = 0.12;
-  let hw = Math.max(maxX - minX, 1e-6) / 2 * (1 + pad);
-  let hh = Math.max(maxY - minY, 1e-6) / 2 * (1 + pad);
+  let hw = (maxX - minX) / 2 * (1 + pad);
+  let hh = (maxY - minY) / 2 * (1 + pad);
+  // Запас под размерные линии, вынесенные за траекторию: зазор в
+  // построителе dims ограничен долей полуоси (≤0.16), поэтому рамке
+  // достаточно запаса 0.22 по каждой полуоси — линии и подписи
+  // гарантированно в канвасе при любом соотношении сторон.
+  hw += hw * 0.22;
+  hh += hh * 0.22;
   const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
   return { cx, cy, hw, hh }; // hw/hh — до зума; зум применяется в проекте
 }
@@ -293,33 +402,55 @@ function resize() {
   draw();
 }
 window.addEventListener("resize", resize);
+// Обёртка меняет высоту и БЕЗ window.resize: поля сцены догружаются и
+// #params растёт (мобильная колонка) — событие окна не приходит, битмап
+// протухал (248px на коробке 0px). Следим за самой обёрткой.
+new ResizeObserver(resize).observe(document.getElementById("canvasWrap"));
 
 function draw() {
   const scene = state.cur;
   if (!scene) return;
+  resetLabels(); // подписи этого кадра не помнят прошлые коллизии
   const w = cv.width, h = cv.height;
+  labelBounds.w = w; labelBounds.h = h;
+
   ctx.fillStyle = "#0a0e1c";
   ctx.fillRect(0, 0, w, h);
 
   const view = viewOf(scene);
+
+  // Размерные линии рисуются ПЕРВЫМИ: их геометрия статична весь ролик,
+  // поэтому занимают постоянное место, а векторные подписи уклоняются
+  // от них — а не наоборот (иначе h/H/S/L/W «прыгали» каждый кадр).
+  {
+    const stD = frameState(scene, state.frame);
+    drawSceneDims(scene, stD, view, w, h);
+  }
+
   const s = scaleOf(view, w, h); // px на метр
 
-  // Сетка: шаг — «круглое» число метров (1-2-5), чтобы сетка была осмысленной
+  // Сетка: шаг — «круглое» число метров (1-2-5) по КАЖДОЙ оси отдельно
+  // (вертикальное падение: ось X узкая, ось Y широкая — один шаг на обе
+  // давал бы миллионы линий и падение FPS до единиц).
   const targetPx = 90 * devicePixelRatio;
-  const stepW = Math.pow(10, Math.floor(Math.log10(2 * view.hw / state.zoom))) ;
-  const rough = (2 * view.hw / state.zoom) / targetPx * devicePixelRatio;
-  let step = stepW;
-  for (const m of [1, 2, 5, 10]) if (stepW * m <= rough * 1.001) step = stepW * m;
+  const halfWv = view.hw / state.zoom, halfHv = view.hh / state.zoom;
+  const niceStep = span => {
+    const rough = span / targetPx * devicePixelRatio;
+    const pow = Math.pow(10, Math.floor(Math.log10(rough)));
+    for (const m of [1, 2, 5, 10]) if (pow * m >= rough / 1.001) return pow * m;
+    return pow * 10;
+  };
+  const stepX = niceStep(2 * halfWv), stepY = niceStep(2 * halfHv);
   ctx.strokeStyle = "rgba(52,64,102,0.5)";
   ctx.lineWidth = 1;
   const x0 = view.cx + state.panX * view.hw, y0 = view.cy + state.panY * view.hh;
-  const halfWv = view.hw / state.zoom, halfHv = view.hh / state.zoom;
   ctx.beginPath();
-  for (let x = Math.ceil((x0 - halfWv) / step) * step; x <= x0 + halfWv; x += step) {
+  let nx = 0, ny = 0;
+  for (let x = Math.ceil((x0 - halfWv) / stepX) * stepX; x <= x0 + halfWv && nx < 200; x += stepX, nx++) {
     const [px] = project([x, 0], view, w, h);
     ctx.moveTo(px, 0); ctx.lineTo(px, h);
   }
-  for (let y = Math.ceil((y0 - halfHv) / step) * step; y <= y0 + halfHv; y += step) {
+  for (let y = Math.ceil((y0 - halfHv) / stepY) * stepY; y <= y0 + halfHv && ny < 200; y += stepY, ny++) {
     const [, py] = project([0, y], view, w, h);
     ctx.moveTo(0, py); ctx.lineTo(w, py);
   }
@@ -328,20 +459,196 @@ function draw() {
   ctx.fillStyle = "rgba(139,150,179,0.85)";
   ctx.font = `${11 * devicePixelRatio}px system-ui`;
   ctx.textAlign = "left";
-  ctx.fillText(`сетка: ${step} м`, 10 * devicePixelRatio, h - 10 * devicePixelRatio);
+  const stepTxt = stepX === stepY ? `сетка: ${stepX} м` : `сетка: ${stepX} × ${stepY} м`;
+  ctx.fillText(stepTxt, 10 * devicePixelRatio, h - 10 * devicePixelRatio);
 
-  // Земля (баллистика)
-  if (scene.hasGround) {
-    const [, gy] = project([0, 0], view, w, h);
-    ctx.strokeStyle = "#3a4a6e"; ctx.lineWidth = 2.5 * devicePixelRatio;
-    ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(w, gy); ctx.stroke();
-    // Штриховка под землёй
-    ctx.strokeStyle = "rgba(58,74,110,0.5)"; ctx.lineWidth = 1;
-    ctx.beginPath();
-    for (let x = 0; x < w; x += 14 * devicePixelRatio) {
-      ctx.moveTo(x, gy); ctx.lineTo(x - 8 * devicePixelRatio, gy + 10 * devicePixelRatio);
+  // Оверлеи сцены: земля / берега реки / оси окружности
+  if (scene.overlay === "ground") drawGround(view, w, h, 0);
+  if (scene.overlay === "river") {
+    drawGround(view, w, h, 0);                 // стартовый берег
+    drawGround(view, w, h, scene.riverWidth);  // противоположный
+    // Подпись ширины реки
+    const [, y0] = project([0, 0], view, w, h);
+    const [, y1] = project([0, scene.riverWidth], view, w, h);
+    ctx.fillStyle = "rgba(139,150,179,0.9)";
+    ctx.font = `${11 * devicePixelRatio}px system-ui`;
+    ctx.textAlign = "left";
+    ctx.fillText(`река: ${scene.riverWidth} м · течение →`,
+                 12 * devicePixelRatio, (y0 + y1) / 2);
+    // Стрелки течения
+    ctx.strokeStyle = "rgba(91,140,255,0.35)";
+    ctx.lineWidth = 1.2 * devicePixelRatio;
+    const arrows = 6;
+    for (let k = 1; k <= arrows; k++) {
+      const ay = y0 + (y1 - y0) * k / (arrows + 1);
+      const ax0 = w * 0.55, ax1 = w * 0.75;
+      ctx.beginPath(); ctx.moveTo(ax0, ay); ctx.lineTo(ax1, ay);
+      ctx.moveTo(ax1 - 7 * devicePixelRatio, ay - 4 * devicePixelRatio);
+      ctx.lineTo(ax1, ay);
+      ctx.lineTo(ax1 - 7 * devicePixelRatio, ay + 4 * devicePixelRatio);
+      ctx.stroke();
     }
+  }
+  if (scene.overlay === "circle" && scene.circleCenter) {
+    // Центр окружности + радиус-линия к телу + НАПРАВЛЯЮЩАЯ ОКРУЖНОСТЬ
+    // (пунктирное кольцо R): траектория видна как геометрический
+    // круг ещё до того, как тело прошло путь, и не путается с овалом
+    const c = scene.circleCenter;
+    const pc = project([c[0], c[1]], view, w, h);
+    const st0 = frameState(scene, 0);
+    const p0 = project(st0.bodies[0], view, w, h);
+    const Rpx = Math.hypot(p0[0] - pc[0], p0[1] - pc[1]);
+    ctx.strokeStyle = "rgba(139,150,179,0.35)";
+    ctx.setLineDash([4 * devicePixelRatio, 6 * devicePixelRatio]);
+    ctx.lineWidth = 1 * devicePixelRatio;
+    ctx.beginPath();
+    ctx.arc(pc[0], pc[1], Rpx, 0, Math.PI * 2);
     ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.strokeStyle = "rgba(139,150,179,0.5)";
+    ctx.setLineDash([5 * devicePixelRatio, 5 * devicePixelRatio]);
+    ctx.lineWidth = 1 * devicePixelRatio;
+    ctx.beginPath(); ctx.moveTo(pc[0], pc[1]); ctx.lineTo(p0[0], p0[1]); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = "#8b96b3";
+    ctx.beginPath(); ctx.arc(pc[0], pc[1], 3 * devicePixelRatio, 0, Math.PI * 2); ctx.fill();
+    // R — через placeLabel: участвует в анти-коллизиях с подписями векторов
+    const angR = Math.atan2(p0[1] - pc[1], p0[0] - pc[0]);
+    placeLabel(`R = ${scene.circleRadius} м`, "#8b96b3",
+               (pc[0] + p0[0]) / 2, (pc[1] + p0[1]) / 2, angR, 1, 12);
+  }
+
+  // Метка запуска (броски): вектор v₀ в точке старта (пунктир, цвет
+  // тела) + дуга угла α от горизонтали с подписью. Показывает
+  // НАЧАЛЬНЫЕ условия — в отличие от живых стрелок v, которые
+  // меняются каждый кадр.
+  if (scene.launchV0 > 0) {
+    const stL = frameState(scene, 0);
+    const pL = project(stL.bodies[0], view, w, h);
+    const aRad = (scene.launchAngleDeg || 0) * Math.PI / 180;
+    // длина вектора: фикс. 60px — «в момент броска», не зависит от
+    // текущего масштаба скоростей (это условие задачи, не величина)
+    const vlen = 60 * devicePixelRatio;
+    const exL = pL[0] + vlen * Math.cos(aRad);
+    const eyL = pL[1] - vlen * Math.sin(aRad);
+    const colL = scene.bodies[0] ? scene.bodies[0].halo : "#ff9d2e";
+    // Стартовая копия v₀: в горизонтальном броске НЕ остаётся в точке
+    // броска — вектор весь урок при теле (равномерность по x). В
+    // наклонном остаётся: вместе с дугой α это «условие броска».
+    const staticV0 = scene.id !== "horiz_throw";
+    if (staticV0) {
+    ctx.strokeStyle = colL;
+    ctx.fillStyle = colL;
+    ctx.lineWidth = 2 * devicePixelRatio;
+    ctx.setLineDash([6 * devicePixelRatio, 4 * devicePixelRatio]);
+    ctx.beginPath();
+    ctx.moveTo(pL[0], pL[1]);
+    ctx.lineTo(exL, eyL);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    // наконечник
+    const head = 7 * devicePixelRatio;
+    const angL = Math.atan2(eyL - pL[1], exL - pL[0]);
+    ctx.beginPath();
+    ctx.moveTo(exL - head * Math.cos(angL - 0.4), eyL - head * Math.sin(angL - 0.4));
+    ctx.lineTo(exL, eyL);
+    ctx.lineTo(exL - head * Math.cos(angL + 0.4), eyL - head * Math.sin(angL + 0.4));
+    ctx.closePath();
+    ctx.fill();
+    // подпись v₀ — над серединой вектора, через анти-коллизии
+    // Якорь — середина стрелки, side −1: idealY = midY − g·cos —
+    // над-слева от стрелки, не поверх пунктира (см. движущуюся копию)
+    placeLabel(`v₀ = ${scene.launchV0} м/с`, colL,
+               (pL[0] + exL) / 2, (pL[1] + eyL) / 2,
+               angL, -1, 14, undefined, undefined, true);
+    }
+    // дуга угла α (только для наклонного броска): от горизонтали
+    // (вправо) до направления v₀, радиус ~26px
+    if (scene.launchAngleDeg > 0.5) {
+      const rA = 26 * devicePixelRatio;
+      const a0 = 0, a1 = -aRad; // экранная система: вверх = минус
+      ctx.strokeStyle = "rgba(139,150,179,0.9)";
+      ctx.lineWidth = 1.2 * devicePixelRatio;
+      ctx.beginPath();
+      ctx.arc(pL[0], pL[1], rA, a0, a1, true);
+      ctx.stroke();
+      // подпись α на середине дуги
+      const midA = -aRad / 2;
+      const ax = pL[0] + (rA + 14) * Math.cos(midA);
+      const ay = pL[1] + (rA + 14) * Math.sin(midA);
+      placeLabel(`α = ${Math.round(scene.launchAngleDeg)}°`, "#8b96b3",
+                 ax, ay, midA, 1, 10);
+    }
+    // Движущаяся копия v₀ ПРИ ТЕЛЕ (каждый кадр): движение по x
+    // равномерно — v₀ неизменна всю траекторию. Стартовая копия
+    // остаётся в точке броска; эта подчёркивает постоянство.
+    const stNow = frameState(scene, state.frame);
+    const pN = project(stNow.bodies[0], view, w, h);
+    const exN = pN[0] + vlen * Math.cos(aRad);
+    const eyN = pN[1] - vlen * Math.sin(aRad);
+    ctx.strokeStyle = colL;
+    ctx.fillStyle = colL;
+    ctx.lineWidth = 1.6 * devicePixelRatio;
+    ctx.setLineDash([5 * devicePixelRatio, 4 * devicePixelRatio]);
+    ctx.beginPath();
+    ctx.moveTo(pN[0], pN[1]); ctx.lineTo(exN, eyN);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    const headN = 6 * devicePixelRatio;
+    const angN = Math.atan2(eyN - pN[1], exN - pN[0]);
+    ctx.beginPath();
+    ctx.moveTo(exN - headN * Math.cos(angN - 0.4), eyN - headN * Math.sin(angN - 0.4));
+    ctx.lineTo(exN, eyN);
+    ctx.lineTo(exN - headN * Math.cos(angN + 0.4), eyN - headN * Math.sin(angN + 0.4));
+    ctx.closePath();
+    ctx.fill();
+    // Подпись движущейся копии: в горизонтальном броске это
+    // ЕДИНСТВЕННАЯ v₀ — полная (v₀ = X м/с); в наклонном короткая
+    // «v₀» (полная — у стартовой копии в точке броска)
+    const mvTxt = staticV0 ? "v₀" : `v₀ = ${scene.launchV0} м/с`;
+    // Якорь — середина стрелки, side −1: idealY = midY − g — НАД
+    // стрелкой (в экранных координатах). Раньше refY = midY−10 при
+    // side=1 давал idealY = midY — текст ложился ПОВЕРХ пунктира.
+    placeLabel(mvTxt, colL,
+               (pN[0] + exN) / 2, (pN[1] + eyN) / 2,
+               angN, -1, 14, exN, eyN, true);
+  }
+
+  // Линии-разделители участков (средняя скорость): вертикальный
+  // пунктир через весь кадр + подпись над линией
+  for (const [mx, mtxt] of scene.markers || []) {
+    const pm = project([mx, 0], view, w, h);
+    ctx.strokeStyle = "rgba(139,150,179,0.55)";
+    ctx.setLineDash([8 * devicePixelRatio, 6 * devicePixelRatio]);
+    ctx.lineWidth = 1.2 * devicePixelRatio;
+    ctx.beginPath();
+    ctx.moveTo(pm[0], 0);
+    ctx.lineTo(pm[0], h);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    placeLabel(mtxt, "#8b96b3", pm[0], 24 * devicePixelRatio,
+               Math.PI / 2, 1, 10);
+  }
+
+  // Перегородка «v = 0» (свободное падение с броском вверх, v₀ > 0):
+  // тело поднимается до уровня, где скорость обращается в ноль, —
+  // горизонтальный пунктир на высоте вершины + подпись НАД линией,
+  // правее траектории (у тела — векторы v/g). Как «граница участков»
+  // в средней скорости, но по уровню, а не по времени.
+  if (scene.id === "free_fall" && scene.frames[0][1][0][3] > 0.05) {
+    let yPeak = -Infinity;
+    for (const f of scene.frames) yPeak = Math.max(yPeak, f[1][0][1]);
+    const pp = project([0, yPeak], view, w, h);
+    ctx.strokeStyle = "rgba(139,150,179,0.55)";
+    ctx.setLineDash([8 * devicePixelRatio, 6 * devicePixelRatio]);
+    ctx.lineWidth = 1.2 * devicePixelRatio;
+    ctx.beginPath();
+    ctx.moveTo(0, pp[1]);
+    ctx.lineTo(w, pp[1]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    placeLabel("v = 0 (вершина подъёма)", "#8b96b3",
+               pp[0] + (w - pp[0]) * 0.42, pp[1], 0, -1, 10);
   }
 
   const st = frameState(scene, state.frame);
@@ -385,25 +692,110 @@ function draw() {
     }
     ctx.fillStyle = bm.isStatic ? bm.color : bm.color;
     ctx.beginPath(); ctx.arc(p[0], p[1], r, 0, Math.PI * 2); ctx.fill();
-    // Подпись скорости
+    // Векторы скорости/ускорения — как на доске у репетитора
     if (!bm.isStatic) {
       const v = st.bodies[bi];
       const speed = Math.hypot(v[2], v[3]);
-      ctx.fillStyle = "rgba(221,228,245,0.75)";
-      ctx.font = `${10.5 * devicePixelRatio}px system-ui`;
-      ctx.textAlign = "center";
-      ctx.fillText(`${speed.toFixed(1)} м/с`, p[0], p[1] - r - 6 * devicePixelRatio);
+      if (scene.overlay === "river") {
+        // Сложение скоростей: два исходных вектора (лодка отн. воды,
+        // течение) + суммарный (отн. берега) + параллелограмм.
+        const vRef = Math.max(scene.vScale || 1e-6, 1e-6);
+        const k = 60 * devicePixelRatio / vRef;
+        const vRel = scene.riverBoatVel, vCur = scene.riverCurrentVel;
+        if (vRel && vCur) {
+          // Параллелограмм: пунктирные линии переноса
+          const pTip1 = [p[0] + vRel[0] * k, p[1] - vRel[1] * k];
+          const pTip2 = [p[0] + vCur[0] * k, p[1] - vCur[1] * k];
+          ctx.strokeStyle = "rgba(139,150,179,0.55)";
+          ctx.setLineDash([4 * devicePixelRatio, 4 * devicePixelRatio]);
+          ctx.lineWidth = 1 * devicePixelRatio;
+          ctx.beginPath();
+          ctx.moveTo(pTip2[0], pTip2[1]); ctx.lineTo(pTip1[0] + vCur[0] * k, pTip1[1] - vCur[1] * k);
+          ctx.moveTo(pTip1[0], pTip1[1]); ctx.lineTo(pTip1[0] + vCur[0] * k, pTip1[1] - vCur[1] * k);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          drawVector(p, vRel[0], vRel[1], "#7ce38b", "v отн. воды", k, 1);
+          drawVector(p, vCur[0], vCur[1], "#8cc8ff", "v течения", k, -1);
+          drawVector(p, v[2], v[3], "#ffb347", `v абс. = ${speed.toFixed(1)} м/с`, k, 1);
+        }
+      } else if (scene.showVelocity || scene.showAccel) {
+        // Общий масштаб: вектор ~ 60px при типичной скорости сцены.
+        const vRef = Math.max(scene.vScale || 1e-6, speed, 1e-6);
+        const k = 60 * devicePixelRatio / vRef;
+        // Ускорение размещаем ПЕРВЫМ: g постоянен весь ролик (и длина,
+        // и направление), его подпись не должна скакать из-за меняющейся v.
+        if (scene.showAccel) {
+          if (scene.id === "horiz_throw" || scene.id === "angled_throw") {
+            // Броски: вместо g — вертикальная составляющая скорости
+            // v_y (запрос урока). g постоянна и смотрит вниз всюду,
+            // а v_y показывает суть движения по y: подъём замедляется,
+            // падение разгоняется. Масштаб k общий с v — стрелки
+            // согласованы, v = vₓ + v_y читается с картинки.
+            const vy = v[3];
+            if (Math.abs(vy) * k > 2.5)
+              // v_y со ЗНАКОМ (не модуль): минус = вниз,
+              // согласовано с графиком v_y(t)
+              drawVector(p, 0, vy, "#ffb347",
+                         `v_y = ${vy.toFixed(1)} м/с`,
+                         k, vy < 0 ? -1 : 1);
+          } else {
+          // Ускорение: (v(t+Δ) - v(t))/Δ по соседним кадрам.
+          // Символ из меты сцены: g — свободное падение/броски, a — прочее.
+          // Центральная разность (v(t+Δ)−v(t−Δ))/2Δ: односторонняя
+          // на окружности ошибается по направлению на ~ωΔ/2 — стрела
+          // a заметно не смотрела в центр. Центральная точна по
+          // направлению (ошибка ~ω²Δ²/6) и по модулю.
+          const dF = Math.max(1, Math.round(scene.fps * 0.125));
+          const fP = Math.max(0, state.frame - dF);
+          const fN = Math.min(scene.frames.length - 1, state.frame + dF);
+          const stPrevA = frameState(scene, fP), stNextA = frameState(scene, fN);
+          const vP = stPrevA.bodies[bi], vNA = stNextA.bodies[bi];
+          const dtA = Math.max(stNextA.t - stPrevA.t, 1e-6);
+          const ax = (vNA[2] - vP[2]) / dtA, ay = (vNA[3] - vP[3]) / dtA;
+          const aMag = Math.hypot(ax, ay);
+          const aRef = Math.max(scene.aScale || 1e-6, aMag, 1e-6);
+          const sym = scene.accelSymbol || "a";
+          // При включённой скорости и коллинеарности — g к НАЧАЛУ вектора
+          // (v уйдёт к концу): подписи разведутся по длине вектора.
+          // Свободное падение: подпись g ЧУТЬ ПРАВЕЕ вектора (side +1),
+          // вектор вертикальный — правая сторона свободна.
+          // g всегда рисуем с side=-1: для вертикального вниз вектора
+          // (ang=+π/2) это офсет ВПРАВО (idealX = refX + g·1), а для
+          // наклонных векторов бросков — наружу от траектории
+          const aSide = -1;
+          drawVector(p, ax, ay, "#ffb347",
+                     `${sym} = ${aMag.toFixed(1)} м/с²`, 60 * devicePixelRatio / aRef, aSide);
+          }
+        }
+        if (scene.showVelocity)
+          drawVector(p, v[2], v[3], "#7ce38b",
+                     `v = ${speed.toFixed(1)} м/с`, k, 1);
+      } else {
+        ctx.fillStyle = "rgba(221,228,245,0.75)";
+        ctx.font = `${10.5 * devicePixelRatio}px system-ui`;
+        ctx.textAlign = "center";
+        ctx.fillText(`${speed.toFixed(1)} м/с`, p[0], p[1] - r - 6 * devicePixelRatio);
+      }
     }
   });
 
-  // HUD: время, энергия, дрейф
-  const drift = scene.E0 !== 0 ? Math.abs((st.E - scene.E0) / scene.E0) : 0;
-  const driftCls = drift < 1e-3 ? "ok" : drift < 0.05 ? "warn" : "";
-  const driftNote = drift < 1e-3 ? "сохраняется" : "рассеивается (диссипация)";
-  $("hud").innerHTML =
-    `<span class="t">t = ${st.t.toFixed(2)} с</span><br>` +
-    `E = <span class="e">${st.E.toFixed(4)} Дж</span><br>` +
-    `ΔE/E₀ = <span class="e ${driftCls}">${drift.toExponential(1)}</span> — ${driftNote}`;
+  // HUD: время и скорость — то, что проверяют в задачах ЦТ
+  {
+    const b = st.bodies[0];
+    const speed = Math.hypot(b[2], b[3]);
+    // Для криволинейных сцен показываем проекции (разложение — суть темы)
+    const showXY = scene.overlay === "ground" || scene.overlay === "river";
+    $("hud").innerHTML =
+      `<span class="t">t = ${st.t.toFixed(2)} с</span><br>` +
+      `v = <span class="e">${speed.toFixed(2)} м/с</span>` +
+      (showXY
+        ? `<br>v<sub>x</sub> = <span class="e">${b[2].toFixed(2)}</span> · ` +
+          `v<sub>y</sub> = <span class="e">${b[3].toFixed(2)}</span> м/с`
+        : "") +
+      `<br>x = <span class="e">${b[0].toFixed(1)}</span> · ` +
+      `y = <span class="e">${b[1].toFixed(1)}</span> м`;
+  }
+
   $("time").textContent = `${st.t.toFixed(2)} / ${scene.frames[scene.frames.length - 1][0].toFixed(1)} с`;
 
   // Прогресс-бар без перерисовки всего UI
@@ -411,8 +803,368 @@ function draw() {
   if (!scrubActive) $("scrub").value = Math.round(frac * 1000);
 }
 
+function drawGround(view, w, h, worldY) {
+  const [, gy] = project([0, worldY], view, w, h);
+  ctx.strokeStyle = "#3a4a6e"; ctx.lineWidth = 2.5 * devicePixelRatio;
+  ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(w, gy); ctx.stroke();
+  // Штриховка под линией
+  ctx.strokeStyle = "rgba(58,74,110,0.5)"; ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (let x = 0; x < w; x += 14 * devicePixelRatio) {
+    ctx.moveTo(x, gy); ctx.lineTo(x - 8 * devicePixelRatio, gy + 10 * devicePixelRatio);
+  }
+  ctx.stroke();
+}
+
+// Стрелка-вектор из точки тела: цвет, подпись, коэффициент масштаба.
+// side = ±1 — с какой стороны линии ставить подпись (скорость и ускорение
+// часто противонаправлены: без этого подписи накладываются).
+// ---------- Размещение подписей без коллизий ----------
+// В течение одного draw() накапливаем занятые подписями прямоугольники
+// и для каждой новой подписи перебираем кандидатов (смещения от
+// опорной точки), пока не найдём свободный — как расстановка подписей
+// в редакторе диаграмм.
+const labelReg = [];
+const labelTexts = []; // тексты параллельно labelReg (для отладки/проверок)
+const labelAnchors = []; // якоря (refX, refY) параллельно labelReg
+const labelBounds = { w: 1e9, h: 1e9 }; // границы канваса (draw() обновляет)
+// Память позиций между кадрами (ключ — текст): подпись «прилипает»
+// к позиции прошлого кадра, пока она свободна и не дальше допуска —
+// иначе при смене чисел (v = 10.0 → 10.1) подпись дёргалась бы,
+// а рядом ходящие векторные подписи заставляли её прыгать.
+const labelMemo = new Map();
+function resetLabels() {
+  labelReg.length = 0; labelTexts.length = 0; labelAnchors.length = 0;
+}
+function rectsOverlap(r1, r2) {
+  // Гистерезис 3px: микроперекрытия от дрожания ширины цифр
+  // (v = 10.0 → 10.1 — rect дёргается на 1–3px) не считаются
+  // коллизией — иначе соседние подписи осциллировали бы каждый кадр.
+  const eps = 3 * devicePixelRatio;
+  const ovX = Math.min(r1.x + r1.w, r2.x + r2.w) - Math.max(r1.x, r2.x);
+  const ovY = Math.min(r1.y + r1.h, r2.y + r2.h) - Math.max(r1.y, r2.y);
+  // Перекрытие — конфликт, только если оно существенно по ОБЕИМ осям:
+  // по горизонтали > 6px И по вертикали > 25% высоты подписи.
+  // Краевое касание (подписи «впритык» на пороге) конфликтом не
+  // считается — это устраняет дребезг на границе.
+  return ovX > 6 * devicePixelRatio && ovY > Math.min(r1.h, r2.h) * 0.25;
+}
+// Сегменты подписи: «_» начинает нижний индекс из букв/цифр — как
+// pretty() в HTML (v_y → v с индексом y, x_max → x с индексом max).
+// Без «_» — один обычный сегмент (поведение прежнее).
+function labelSegs(text) {
+  const segs = [];
+  let cur = "", sub = false;
+  const flush = () => { if (cur) { segs.push({ t: cur, sub }); cur = ""; } };
+  for (const c of text) {
+    if (c === "_") { flush(); sub = true; continue; }
+    if (sub && !/[A-Za-zА-Яа-я0-9]/.test(c)) { flush(); sub = false; }
+    cur += c;
+  }
+  flush();
+  return segs;
+}
+
+function placeLabel(text, color, refX, refY, ang, side, gap, ex, ey, vecMark) {
+  const fs = 13 * devicePixelRatio, fsSub = fs * 0.72;
+  ctx.font = `600 ${fs}px system-ui`;
+  // Ширина с округлением до 10px: соседние значения (10.0/10.1/10.2)
+  // дают ОДИНАКОВУЮ ширину подбора — rect не дёргается при смене цифр.
+  // Для подписей с индексами (v_y) ширина — сумма сегментов: индекс
+  // мельче, сумма точнее полной строки с видимым «_».
+  const segs = labelSegs(text);
+  const hasSub = segs.some(s => s.sub);
+  let tw;
+  if (hasSub) {
+    let wsum = 0;
+    for (const sg of segs) {
+      ctx.font = `600 ${sg.sub ? fsSub : fs}px system-ui`;
+      wsum += ctx.measureText(sg.t).width;
+    }
+    tw = Math.ceil(wsum / 10) * 10;
+    ctx.font = `600 ${fs}px system-ui`;
+  } else {
+    tw = Math.ceil(ctx.measureText(text).width / 10) * 10;
+  }
+  const th = fs * 1.15;
+  // Кандидаты: базовый отступ gap в сторону side (перпендикулярно
+  // линии), затем больший отступ, другая сторона, сдвиги вдоль линии,
+  // и в крайнем случае — за концом стрелки (если передали ex/ey).
+  const g1 = gap, g2 = gap + th * 0.9;
+  const cands = [
+    // 1) идеал: свой отступ, без сдвига вдоль
+    [g1, side, 0],
+    // 2) флип на другую сторону — ОДИН малый ход, дальше от конфликтной
+    //    зоны, чем лесенка сдвигов вдоль (0 → 26 → 53 пикселей прыжков)
+    [g1, -side, 0],
+    // 3) дальше от линии
+    [g2, side, 0], [g2, -side, 0],
+    // 5) крайние случаи: полу-сдвиги вдоль
+    [g1, side, 0.5], [g1, -side, 0.5],
+    [g1, side, -0.5], [g1, -side, -0.5],
+    // 6) последняя надежда: полный сдвиг вдоль
+    [g1, side, 1], [g1, -side, 1],
+    [g1, side, -1], [g1, -side, -1],
+  ];
+  if (ex !== undefined) {
+    // За концом вектора (вдоль направления) — резевный вариант для
+    // подписи, когда по бокам всё занято.
+    cands.push([g1, side, 0, "tip"]);
+  }
+  // «Прилипание»: в прошлом кадре для этой подписи выбран смещённый
+  // кандидат — сохраняем СМЕЩЕНИЕ от якоря (а не абсолют: якорь у вектора
+  // движется вместе с телом, и подпись должна следовать за ним с тем же
+  // офсетом, а не залипать на старом месте и потом догонять рывком).
+  // Ключ — текст с вырезанными числами: значение скорости меняется
+  // каждый кадр, но «место подписи v» — это один и тот же слот.
+  const memoKey = text.replace(/[0-9]+\.[0-9]+/g, "#");
+  const memo = labelMemo.get(memoKey);
+  let best = null;
+  // Идеальная позиция (первый кандидат) — вычисляем заранее: она нужна
+  // и для проверки «освободился ли идеал с запасом» (гистерезис возврата)
+  const idealX = refX - Math.sin(ang) * g1 * side,
+        idealY = refY + Math.cos(ang) * g1 * side;
+  const idealRect = { x: idealX - tw / 2 - 2, y: idealY - th / 2 - 1,
+                      w: tw + 4, h: th + 2 };
+  // Прямоугольник с запасом margin по всем сторонам
+  const grow = (rect, margin) => ({
+    x: rect.x - margin, y: rect.y - margin,
+    w: rect.w + 2 * margin, h: rect.h + 2 * margin });
+  if (memo) {
+    // Прилипание первично: пока позиция прошлого кадра свободна и в
+    // границах — стоим на ней. Подпись движется с телом с постоянным
+    // офсетом; перебор кандидатов — только когда место занято.
+    // Если в прошлом кадре УКЛОНИЛИСЬ (wasIdeal=false), возвращаемся
+    // на идеал только когда тот свободен С ЗАПАСОМ 6px — иначе на
+    // границе конфликта подпись дребезжала бы туда-сюда.
+    const mcx = refX + memo.dx, mcy = refY + memo.dy;
+    const mRect = { x: mcx - tw / 2 - 2, y: mcy - th / 2 - 1,
+                    w: tw + 4, h: th + 2 };
+    const inBounds = mRect.x >= 0 && mRect.y >= 0 &&
+      mRect.x + mRect.w <= labelBounds.w && mRect.y + mRect.h <= labelBounds.h;
+    if (inBounds) {
+      const probe = memo.wasIdeal ? mRect : grow(mRect, 2 * devicePixelRatio);
+      let clash = false, touch = false;
+      for (const r of labelReg) {
+        if (rectsOverlap(probe, r)) { clash = true; break; }
+        const tX = Math.min(mRect.x + mRect.w, r.x + r.w) - Math.max(mRect.x, r.x);
+        const tY = Math.min(mRect.y + mRect.h, r.y + r.h) - Math.max(mRect.y, r.y);
+        if (tX > 0 && tY > 0) { touch = true; break; }
+      }
+      // Касание — тоже отказ от прилипания (как в переборе): иначе
+      // в вершине параболы g и v прилипали к идеалам, касаясь друг
+      // друга 1-2px по вертикали все кадры прохода вершины.
+      if (!clash && !touch) best = { cx: mcx, cy: mcy, rect: mRect };
+    }
+  }
+  // Перебор — только если прилипание не дало позицию: прошлая
+  // позиция свободна → стоим на ней (раньше цикл всё равно затирал
+  // best первым «чистым» кандидатом, и подписи прыгали)
+  for (let ci = 0; ci < cands.length && !best; ci++) {
+    const cand = cands[ci];
+    const [g, s, ua, tipMode] = cand;
+    let cx, cy;
+    if (tipMode === "tip") {
+      const tdir = Math.atan2(ey - refY, ex - refX);
+      cx = ex + Math.cos(tdir) * (g * 0.6 + tw * 0.55);
+      cy = ey + Math.sin(tdir) * (g * 0.6 + tw * 0.55);
+    } else {
+      const nx = -Math.sin(ang) * g * s, ny = Math.cos(ang) * g * s;
+      cx = refX + nx + Math.cos(ang) * ua * tw * 0.6;
+      cy = refY + ny + Math.sin(ang) * ua * tw * 0.6;
+    }
+    const rect = { x: cx - tw / 2 - 2, y: cy - th / 2 - 1,
+                   w: tw + 4, h: th + 2 };
+    // Не вылезаем за канвас (все четыре края)
+    if (rect.x < 0 || rect.y < 0 ||
+        rect.x + rect.w > labelBounds.w || rect.y + rect.h > labelBounds.h) continue;
+    // Проверяем коллизии с уже размещёнными
+    let clash = false;
+    for (const r of labelReg) if (rectsOverlap(rect, r)) { clash = true; break; }
+    // Касание (перекрытие до порога) — не конфликт для rectsOverlap,
+    // но и не «чистое» место: на границе подпись дребезжит. Новую
+    // позицию берём только с чистым зазором (без всякого касания).
+    let touch = false;
+    if (!clash) for (const r of labelReg) {
+      const tX = Math.min(rect.x + rect.w, r.x + r.w) - Math.max(rect.x, r.x);
+      const tY = Math.min(rect.y + rect.h, r.y + r.h) - Math.max(rect.y, r.y);
+      if (tX > 0 && tY > 0) { touch = true; break; }
+    }
+    if (!clash && !touch) { best = { cx, cy, rect }; break; }
+  }
+  if (!best) {
+    // Все кандидаты заняты. Раньше ставили вслепую по g2-отступу —
+    // на переходных кадрах (v и g почти коллинеарны) это давало
+    // полное наложение подписей. Перебираем расширенные позиции:
+    // обе стороны × два отступа × сдвиги вдоль линии; берём первую
+    // без пересечений, иначе — с минимальной площадью перекрытия.
+    const fbRect = (cx, cy) => ({ x: cx - tw / 2 - 2, y: cy - th / 2 - 1,
+                                  w: tw + 4, h: th + 2 });
+    const overlapArea = (r) => {
+      let s = 0;
+      for (const q of labelReg) {
+        const ix = Math.min(r.x + r.w, q.x + q.w) - Math.max(r.x, q.x);
+        const iy = Math.min(r.y + r.h, q.y + q.h) - Math.max(r.y, q.y);
+        if (ix > 0 && iy > 0) s += ix * iy;
+      }
+      return s;
+    };
+    let bestFb = null;
+    for (const s2 of [side, -side])
+      for (const g of [g2, g2 * 2])
+        for (const ua of [-0.8, 0, 0.8]) {
+          const cx = refX - Math.sin(ang) * g * s2 + Math.cos(ang) * ua * tw * 0.6;
+          const cy = refY + Math.cos(ang) * g * s2 + Math.sin(ang) * ua * tw * 0.6;
+          const r = fbRect(cx, cy);
+          if (r.x < 0 || r.y < 0 ||
+              r.x + r.w > labelBounds.w || r.y + r.h > labelBounds.h) continue;
+          const ov = overlapArea(r);
+          if (ov === 0) { bestFb = { cx, cy, r }; break; }
+          if (!bestFb || ov < bestFb.ov) bestFb = { cx, cy, r, ov };
+        }
+    if (!bestFb) {
+      // совсем некуда (узкий канвас) — клампим базовую позицию
+      let cx2 = refX - Math.sin(ang) * g2 * side;
+      let cy2 = refY + Math.cos(ang) * g2 * side;
+      cx2 = Math.max(tw / 2 + 2, Math.min(labelBounds.w - tw / 2 - 2, cx2));
+      cy2 = Math.max(th / 2 + 1, Math.min(labelBounds.h - th / 2 - 1, cy2));
+      bestFb = { cx: cx2, cy: cy2, r: { x: cx2 - tw / 2, y: cy2 - th / 2, w: tw, h: th } };
+    }
+    best = { cx: bestFb.cx, cy: bestFb.cy, rect: bestFb.r };
+  }
+  labelReg.push(best.rect);
+  labelTexts.push(text);
+  labelAnchors.push({ x: refX, y: refY });
+  if (labelMemo.size > 128) labelMemo.clear();
+  // wasIdeal: стоим ли на идеальной позиции (первом кандидате) —
+  // на след. кадр это разрешает прилипание сразу
+  labelMemo.set(memoKey, { dx: best.cx - refX, dy: best.cy - refY,
+                           wasIdeal: best.cx === idealX && best.cy === idealY });
+  ctx.textBaseline = "middle";
+  ctx.strokeStyle = "rgba(10,14,28,0.85)";
+  if (hasSub) {
+    // сегментно: индекс мельче (0.72) и ниже базовой линии
+    let wsum = 0;
+    for (const sg of segs) {
+      ctx.font = `600 ${sg.sub ? fsSub : fs}px system-ui`;
+      wsum += ctx.measureText(sg.t).width;
+    }
+    let x = best.cx - wsum / 2;
+    ctx.textAlign = "left";
+    for (const sg of segs) {
+      ctx.font = `600 ${sg.sub ? fsSub : fs}px system-ui`;
+      const yy = sg.sub ? best.cy + fs * 0.21 : best.cy;
+      ctx.lineWidth = (sg.sub ? 2 : 3) * devicePixelRatio;
+      ctx.strokeText(sg.t, x, yy);
+      ctx.fillStyle = color;
+      ctx.fillText(sg.t, x, yy);
+      x += ctx.measureText(sg.t).width;
+    }
+    ctx.textAlign = "center";
+  } else {
+    ctx.textAlign = "center";
+    ctx.lineWidth = 3 * devicePixelRatio;
+    ctx.strokeText(text, best.cx, best.cy);
+    ctx.fillStyle = color;
+    ctx.fillText(text, best.cx, best.cy);
+  }
+  ctx.textBaseline = "alphabetic";
+  // Векторная стрелка над первой буквой (v⃗ = 10.0 м/с): короткий
+  // штрих с наконечником справа, над заглавной высотой глифа
+  if (vecMark) {
+    // Штрих со стрелкой над первой буквой: длина ~ ширина буквы,
+    // линия 1.6px + наконечник — читается как v⃗ из учебника
+    const x0 = best.cx - tw / 2;
+    const yTop = best.cy - th * 0.55;
+    const w = 9 * devicePixelRatio, a = 3 * devicePixelRatio;
+    ctx.beginPath();
+    ctx.moveTo(x0, yTop - a);
+    ctx.lineTo(x0 + w, yTop - a);
+    ctx.moveTo(x0 + w - a, yTop - a - a * 0.65);
+    ctx.lineTo(x0 + w, yTop - a);
+    ctx.lineTo(x0 + w - a, yTop - a + a * 0.65);
+    ctx.lineWidth = 1.6 * devicePixelRatio;
+    ctx.strokeStyle = color;
+    ctx.stroke();
+  }
+}
+
+function drawVector(p, vx, vy, color, label, k, side = 1) {
+  const dx = vx * k, dy = -vy * k; // экранные оси: Y вниз
+  if (Math.hypot(dx, dy) < 2) return;
+  const ex = p[0] + dx, ey = p[1] + dy;
+  const ang = Math.atan2(dy, dx);
+  const head = 7 * devicePixelRatio;
+  ctx.strokeStyle = color; ctx.fillStyle = color;
+  ctx.lineWidth = 2 * devicePixelRatio;
+  ctx.beginPath(); ctx.moveTo(p[0], p[1]); ctx.lineTo(ex, ey); ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(ex, ey);
+  ctx.lineTo(ex - head * Math.cos(ang - 0.45), ey - head * Math.sin(ang - 0.45));
+  ctx.lineTo(ex - head * Math.cos(ang + 0.45), ey - head * Math.sin(ang + 0.45));
+  ctx.closePath(); ctx.fill();
+  if (label) {
+    // Середина линии + перпендикулярный отступ в сторону side;
+    // финальную позицию выбирает placeLabel — с проверкой коллизий.
+    // Размерные линии вынесены за траекторию (прошлый урок), так что
+    // подписи векторов спокойно живут у середин своих векторов.
+    const mx = (p[0] + ex) / 2, my = (p[1] + ey) / 2;
+    placeLabel(label, color, mx, my, ang, side, 17, ex, ey, true);
+  }
+}
+
+// ---------- Размерные линии (h, H, S, L, W — как в задачнике) ----------
+function drawDim(a, b, label, side = 1, view, w, h) {
+  const A = project(a, view, w, h), B = project(b, view, w, h);
+  const dx = B[0] - A[0], dy = B[1] - A[1];
+  const len = Math.hypot(dx, dy);
+  if (len < 30 * devicePixelRatio) return; // слишком коротко — не рисуем
+  const ang = Math.atan2(dy, dx);        // направление размерной линии
+  const ux = Math.cos(ang), uy = Math.sin(ang);   // единичный вдоль
+  const px = -uy, py = ux;               // единичный перпендикуляр
+  const off = 14 * devicePixelRatio * side;       // отступ от объекта
+  // Точки размерной линии (с отступом перпендикулярно объекту)
+  const A2 = [A[0] + px * off, A[1] + py * off];
+  const B2 = [B[0] + px * off, B[1] + py * off];
+  ctx.strokeStyle = "rgba(139,150,179,0.8)";
+  ctx.lineWidth = 1 * devicePixelRatio;
+  // Выносные линии: от точек объекта к размерной (чуть дальше, +3px)
+  ctx.beginPath();
+  ctx.moveTo(A[0] + px * off * 0.15, A[1] + py * off * 0.15);
+  ctx.lineTo(A[0] + px * (off + 3 * devicePixelRatio), A[1] + py * (off + 3 * devicePixelRatio));
+  ctx.moveTo(B[0] + px * off * 0.15, B[1] + py * off * 0.15);
+  ctx.lineTo(B[0] + px * (off + 3 * devicePixelRatio), B[1] + py * (off + 3 * devicePixelRatio));
+  ctx.stroke();
+  // Сама размерная линия
+  ctx.beginPath();
+  ctx.moveTo(A2[0], A2[1]); ctx.lineTo(B2[0], B2[1]);
+  ctx.stroke();
+  // Засечки на концах: СТРОГО перпендикулярно размерной линии
+  const tick = 5 * devicePixelRatio;
+  for (const [qx, qy] of [[A2[0], A2[1]], [B2[0], B2[1]]]) {
+    ctx.beginPath();
+    ctx.moveTo(qx - px * tick, qy - py * tick);
+    ctx.lineTo(qx + px * tick, qy + py * tick);
+    ctx.stroke();
+  }
+  // Подпись у середины размерной линии, поверх подложки,
+  // позиция — через placeLabel (не наезжает на подписи векторов)
+  const mx = (A2[0] + B2[0]) / 2, my = (A2[1] + B2[1]) / 2;
+  if (label) placeLabel(label, "#cdd8ec", mx, my, ang, side, 9);
+}
+
+// Величины сцены: h — начальная высота, H — макс. подъём, S — дальность,
+// L — длина пути, W — ширина реки. Координаты статичны (из геометрии сцены),
+// подпись — из данных сцены; вызывается из draw() после тел.
+function drawSceneDims(scene, st, view, w, h) {
+  if (!scene.dims) return;
+  for (const d of scene.dims) {
+    drawDim([d.x1, d.y1], [d.x2, d.y2], d.label, d.side || 1, view, w, h);
+  }
+}
+
+// Зигзаг-пружина из ~12 сегментов, амплитуда по нормали.
 function drawSpring(pa, pb) {
-  // Зигзаг-пружина из ~12 сегментов, амплитуда по нормали.
   const dx = pb[0] - pa[0], dy = pb[1] - pa[1];
   const len = Math.hypot(dx, dy);
   if (len < 1e-6) return;
@@ -441,6 +1193,34 @@ const ep = $("eplot"), ectx = ep.getContext("2d");
 // за изменениями через ResizeObserver (неоднократный замер при загрузке
 // и при переходе на мобильную раскладку).
 new ResizeObserver(() => { drawEnergy(); }).observe(ep);
+
+// Величины по кадрам: скорость (модуль) и главная координата сцены.
+// Для «вертикальных» сцен (падение) — y, для прочих — x.
+function plotSeries(scene) {
+  // Главная ось: где разброс больше — «вертикальные» сцены (падение,
+  // броски вверх) дают y, прочие — x.
+  let dx = 0, dy = 0;
+  for (const f of scene.frames) {
+    dx = Math.max(dx, Math.abs(f[1][0][0] - scene.frames[0][1][0][0]));
+    dy = Math.max(dy, Math.abs(f[1][0][1] - scene.frames[0][1][0][1]));
+  }
+  let axis = dy > dx ? "y" : "x";
+  // Броски и баллистика — «вертикальный» рассказ: высота y(t) и v_y(t)
+  // со сменой знака. v_x у бросков постоянна — вместе с x(t) (прямая)
+  // график терял историю движения; модуль же прятал смену направления.
+  // Прочие сцены — по разбросу координат.
+  if (["free_fall", "horiz_throw", "angled_throw", "ballistics"].includes(scene.id))
+    axis = "y";
+  // Скорость — ПРОЕКЦИЯ на главную ось, СО ЗНАКОМ (v_y / v_x), не
+  // модуль: знак = направление (падение — v_y < 0, возврат — v_x < 0).
+  // Модуль маскировал смену направления (модуль v при развороте и
+  // падении только рос/падал, знака не показывал).
+  const vArr = scene.frames.map(f =>
+    f[1][0][axis === "y" ? 3 : 2]);
+  const cArr = scene.frames.map(f => f[1][0][axis === "y" ? 1 : 0]);
+  return { vArr, cArr, axis };
+}
+
 function drawEnergy() {
   const scene = state.cur;
   if (!scene) return;
@@ -453,43 +1233,150 @@ function drawEnergy() {
   const w = ep.width, h = ep.height;
   ectx.fillStyle = "#0f1527";
   ectx.fillRect(0, 0, w, h);
-  const Es = scene.frames.map(f => f[2]);
-  let lo = Math.min(...Es), hi = Math.max(...Es);
-  if (hi - lo < 1e-9) { lo -= 0.5; hi += 0.5; }
-  const pad = (hi - lo) * 0.12;
-  lo -= pad; hi += pad;
-  const n = Es.length;
-  ectx.strokeStyle = "#7ce38b";
-  ectx.lineWidth = 1.6 * devicePixelRatio;
-  ectx.beginPath();
-  Es.forEach((E, k) => {
-    const x = k / (n - 1) * (w - 8) + 4;
-    const y = h - 6 - (E - lo) / (hi - lo) * (h - 14);
-    k ? ectx.lineTo(x, y) : ectx.moveTo(x, y);
-  });
-  ectx.stroke();
+  const { vArr, cArr, axis } = plotSeries(scene);
+  const n = vArr.length;
+  if (n < 2) return;
+
+  // Поля под оси: слева числа Y, снизу — t
+  const mL = 34 * devicePixelRatio, mB = 16 * devicePixelRatio,
+        mT = 6 * devicePixelRatio, mR = 8 * devicePixelRatio;
+  const pw = w - mL - mR, ph = h - mT - mB;
+  const X = k => mL + k / (n - 1) * pw;
+
+  // «Красивые» деления (1-2-5) — как у сетки сцены
+  const niceTicks = (lo, hi, target) => {
+    const span = hi - lo || 1;
+    const raw = span / target;
+    const pow = Math.pow(10, Math.floor(Math.log10(raw)));
+    let step = pow * 10;
+    for (const m of [1, 2, 5, 10]) if (pow * m >= raw) { step = pow * m; break; }
+    const out = [];
+    for (let v = Math.ceil(lo / step) * step; v <= hi + step * 1e-6; v += step)
+      out.push(v);
+    return out;
+  };
+
+  const drawSeries = (arr, color) => {
+    let lo = Math.min(...arr), hi = Math.max(...arr);
+    if (hi - lo < 1e-9) { lo -= 0.5; hi += 0.5; }
+    const pad = (hi - lo) * 0.12;
+    lo -= pad; hi += pad;
+    ectx.strokeStyle = color;
+    ectx.lineWidth = 1.6 * devicePixelRatio;
+    ectx.beginPath();
+    arr.forEach((val, k) => {
+      const x = X(k);
+      const y = mT + ph - (val - lo) / (hi - lo) * ph;
+      k ? ectx.lineTo(x, y) : ectx.moveTo(x, y);
+    });
+    ectx.stroke();
+    // Нулевая ОСЬ серии (v = 0 / координата = 0): сплошная, цветом
+    // серии — уход кривой НИЖЕ своей оси читается как минус (знак
+    // теперь в самих значениях). Раньше ноль был только пунктиром
+    // у координаты, у скорости оси не было вовсе.
+    if (lo < 0 && hi > 0) {
+      const y0 = mT + ph - (0 - lo) / (hi - lo) * ph;
+      ectx.globalAlpha = 0.55;
+      ectx.strokeStyle = color;
+      ectx.lineWidth = 1 * devicePixelRatio;
+      ectx.beginPath(); ectx.moveTo(mL, y0); ectx.lineTo(w - mR, y0); ectx.stroke();
+      ectx.globalAlpha = 1;
+    }
+    // Ось Y этой серии: слева (v) или справа (координата) — с числами
+    const ticks = niceTicks(lo, hi, 4);
+    ectx.font = `${10 * devicePixelRatio}px system-ui`;
+    ectx.textAlign = "right";
+    ectx.textBaseline = "middle";
+    const isLeft = color === "#7ce38b";
+    ectx.fillStyle = color;
+    ectx.strokeStyle = "rgba(139,150,179,0.35)";
+    ectx.lineWidth = 1;
+    for (const tv of ticks) {
+      const y = mT + ph - (tv - lo) / (hi - lo) * ph;
+      if (y < mT || y > mT + ph) continue;
+      const xa = isLeft ? mL : w - mR;
+      const dir = isLeft ? -1 : 1;
+      ectx.beginPath();
+      ectx.moveTo(xa, y); ectx.lineTo(xa + dir * 3 * devicePixelRatio, y);
+      ectx.stroke();
+      const lbl = Math.abs(tv) >= 100 ? tv.toFixed(0) : +tv.toFixed(2) + "";
+      ectx.textAlign = isLeft ? "right" : "left";
+      ectx.fillText(lbl, xa + dir * 5 * devicePixelRatio, y);
+    }
+  };
+  drawSeries(vArr, "#7ce38b");
+  drawSeries(cArr, "#8cc8ff");
+
+  // Рамка + ось времени t снизу с числами
+  ectx.strokeStyle = "rgba(139,150,179,0.45)";
+  ectx.lineWidth = 1;
+  ectx.strokeRect(mL, mT, pw, ph);
+  const tEnd = scene.frames[n - 1][0];
+  const tTicks = niceTicks(0, tEnd, 4);
+  ectx.font = `${10 * devicePixelRatio}px system-ui`;
+  ectx.fillStyle = "rgba(139,150,179,0.9)";
+  ectx.textAlign = "center";
+  ectx.textBaseline = "top";
+  for (const tv of tTicks) {
+    const x = mL + tv / tEnd * pw;
+    if (x > w - mR) continue;
+    ectx.beginPath();
+    ectx.moveTo(x, mT + ph); ectx.lineTo(x, mT + ph + 3 * devicePixelRatio);
+    ectx.strokeStyle = "rgba(139,150,179,0.45)";
+    ectx.stroke();
+    ectx.fillText(+tv.toFixed(2) + "", x, mT + ph + 4 * devicePixelRatio);
+  }
+  // Подписи осей
+  ectx.textAlign = "left";
+  ectx.textBaseline = "alphabetic";
+  ectx.fillStyle = "#7ce38b";
+  ectx.font = `600 ${10.5 * devicePixelRatio}px system-ui`;
+  ectx.fillText(`${axis === "y" ? "v_y" : "v_x"}, м/с`, 4 * devicePixelRatio, mT + 8 * devicePixelRatio);
+  ectx.fillStyle = "#8cc8ff";
+  ectx.textAlign = "right";
+  ectx.fillText(`${axis}, м`, w - 4 * devicePixelRatio, mT + 8 * devicePixelRatio);
+  ectx.fillStyle = "rgba(139,150,179,0.9)";
+  ectx.textAlign = "right";
+  ectx.font = `${10.5 * devicePixelRatio}px system-ui`;
+  ectx.fillText("t, с", w - 4 * devicePixelRatio, h - 2 * devicePixelRatio);
+
   // Маркер текущего времени
-  const kx = state.frame / (n - 1) * (w - 8) + 4;
+  const kx = X(Math.round(state.frame));
   ectx.strokeStyle = "rgba(91,140,255,0.9)";
   ectx.lineWidth = 1;
-  ectx.beginPath(); ectx.moveTo(kx, 2); ectx.lineTo(kx, h - 2); ectx.stroke();
-  // E0 — базовая линия
-  const y0 = h - 6 - (scene.E0 - lo) / (hi - lo) * (h - 14);
-  if (y0 > 0 && y0 < h) {
-    ectx.strokeStyle = "rgba(139,150,179,0.5)";
-    ectx.setLineDash([4, 4]);
-    ectx.beginPath(); ectx.moveTo(0, y0); ectx.lineTo(w, y0); ectx.stroke();
-    ectx.setLineDash([]);
-  }
+  ectx.beginPath(); ectx.moveTo(kx, mT); ectx.lineTo(kx, mT + ph); ectx.stroke();
+
+  // Текущие значения — крупно, как на секундомере урока
   const st = frameState(scene, state.frame);
-  const drift = scene.E0 !== 0 ? Math.abs((st.E - scene.E0) / scene.E0) : 0;
+  const b = st.bodies[0];
+  // Скорость — проекция со знаком, как и кривая на графике
+  const vComp = axis === "y" ? b[3] : b[2];
   $("einfo").innerHTML =
-    `E₀ = ${scene.E0.toPrecision(4)} Дж<br>` +
-    `E(t) = ${st.E.toPrecision(4)} Дж<br>` +
-    `|ΔE/E₀| = ${drift.toExponential(1)}`;
+    `<span style="color:#7ce38b">— ${axis === "y" ? "v_y" : "v_x"}(t)</span><br>` +
+    `v = ${vComp.toFixed(1)} м/с<br>` +
+    `<span style="color:#8cc8ff">— ${axis}(t)</span><br>` +
+    `${axis} = ${(axis === "y" ? b[1] : b[0]).toFixed(1)} м`;
 }
 
-// ---------- Переключение сцен ----------
+// ---------- Переключение сцен и разделов ----------
+function selectSection(secId) {
+  state.curSection = secId;
+  document.querySelectorAll("#sections button").forEach(b =>
+    b.classList.toggle("active", b.dataset.sec === secId));
+  const tabs = $("tabs");
+  tabs.innerHTML = "";
+  for (const [id, title, sec] of CATALOG) {
+    if (sec !== secId) continue;
+    const b = document.createElement("button");
+    b.textContent = title;
+    b.dataset.id = id;
+    b.addEventListener("click", () => selectScene(id));
+    tabs.appendChild(b);
+  }
+  const first = CATALOG.find(e => e[2] === secId);
+  if (first) selectScene(first[0]);
+}
+
 function selectScene(id) {
   state.curId = id;
   state.cur = state.scenes[id] || null;
@@ -502,7 +1389,9 @@ function selectScene(id) {
     b.classList.toggle("active", b.dataset.id === id));
   buildForm(id);
   if (state.cur) {
-    $("sceneSub").textContent = state.cur.subtitle;
+    // Подзаголовок содержит формулы (t_пад, v_удара) — оформляем
+  // как в панели теории: индексы и векторные стрелки
+  $("sceneSub").innerHTML = pretty(state.cur.subtitle || "");
     $("notes").textContent = state.cur.notes;
     $("timeEnd").textContent = state.cur.frames[state.cur.frames.length - 1][0].toFixed(1) + " с";
     $("legend").innerHTML = state.cur.bodies.map(b =>
@@ -511,48 +1400,24 @@ function selectScene(id) {
     drawEnergy();
     draw();
   } else {
-    $("sceneSub").textContent = "задайте параметры и нажмите «Симулировать»";
+    $("sceneSub").textContent = "считаю…";
     $("notes").textContent = "";
     $("legend").innerHTML = "";
+    // Нет прогона для этого подраздела — считаем автоматически
+    // (репетитор переключает вкладку на уроке — ждать не должен).
+    if (!simInFlight) simulate();
   }
 }
 
 // ---------- Форма параметров ----------
 // Строится по fields последнего ответа сервера (диапазоны, шаг, значения);
 // до первого ответа — по известным дефолтам клиента.
-const CLIENT_DEFAULTS = {
-  stars: [
-    { name: "m1", label: "масса звезды A", unit: "усл. ед.", min: 0.5, max: 10, step: 0.1, value: 2 },
-    { name: "m2", label: "масса звезды B", unit: "усл. ед.", min: 0.5, max: 10, step: 0.1, value: 1 },
-    { name: "separation", label: "расстояние между звёздами", unit: "м", min: 1, max: 10, step: 0.1, value: 4 },
-    { name: "vFactor", label: "начальная скорость (× круговой)", unit: "", min: 0.2, max: 1.35, step: 0.01, value: 1 },
-    { name: "duration", label: "длительность (0 = авто)", unit: "с", min: 0, max: 120, step: 1, value: 0 },
-  ],
-  oscillator: [
-    { name: "mass", label: "масса груза", unit: "кг", min: 0.1, max: 10, step: 0.1, value: 1 },
-    { name: "k", label: "жёсткость пружины", unit: "Н/м", min: 0.1, max: 50, step: 0.1, value: 1 },
-    { name: "x0", label: "начальное смещение", unit: "м", min: -3, max: 3, step: 0.05, value: 1 },
-    { name: "v0", label: "начальная скорость", unit: "м/с", min: -10, max: 10, step: 0.1, value: 0 },
-    { name: "damping", label: "вязкое затухание c", unit: "кг/с", min: 0, max: 5, step: 0.05, value: 0 },
-    { name: "duration", label: "длительность (0 = авто)", unit: "с", min: 0, max: 120, step: 1, value: 0 },
-  ],
-  ballistics: [
-    { name: "mass", label: "масса снаряда", unit: "кг", min: 0.01, max: 5, step: 0.01, value: 0.145 },
-    { name: "v0", label: "начальная скорость", unit: "м/с", min: 1, max: 100, step: 0.5, value: 44.7 },
-    { name: "angleDeg", label: "угол броска", unit: "°", min: 1, max: 89, step: 1, value: 27 },
-    { name: "height", label: "высота броска", unit: "м", min: 0, max: 100, step: 0.1, value: 1.7 },
-    { name: "k2", label: "сопротивление k₂", unit: "кг/м", min: 0, max: 0.01, step: 0.00005, value: 0.00115 },
-    { name: "g", label: "ускорение свободного падения", unit: "м/с²", min: 0.5, max: 25, step: 0.01, value: 9.81 },
-    { name: "duration", label: "длительность (0 = авто)", unit: "с", min: 0, max: 30, step: 1, value: 0 },
-  ],
-};
-
+// Дефолты полей приходят только с сервера (первый /simulate по вкладке);
+// автосимуляция при входе на подраздел заполняет форму за пользователя.
 function fieldsOf(id) {
   const fromServer = state.scenes[id] && state.scenes[id].fields;
   if (fromServer) return fromServer;
-  // Дефолты клиента до первого ответа; сохранённые значения приоритетнее.
-  const saved = state.lastFields[id] || {};
-  return CLIENT_DEFAULTS[id].map(f => ({ ...f, value: saved[f.name] ?? f.value }));
+  return [];
 }
 
 function buildForm(id) {
@@ -586,11 +1451,14 @@ function collectParams() {
 }
 
 // ---------- Симуляция на сервере ----------
+let simInFlight = false; // повторный вход на вкладку не должен дублировать запрос
 async function simulate() {
+  if (simInFlight) return;
   const params = collectParams();
   state.lastFields[state.curId] = params;
   const btn = $("simBtn");
   btn.disabled = true;
+  simInFlight = true;
   $("simStatus").textContent = "считаю…";
   try {
     const body = { scene: state.curId };
@@ -603,6 +1471,131 @@ async function simulate() {
     if (!resp.ok) throw new Error("HTTP " + resp.status);
     const scene = await resp.json();
     if (!scene.frames || !scene.frames.length) throw new Error("пустой прогон");
+    // Масштаб векторов: типичная скорость/ускорение прогона.
+    let vmax = 1e-6, vmin = 1e9;
+    for (const fr of scene.frames)
+      for (const b of fr[1]) {
+        const v = Math.hypot(b[2], b[3]);
+        if (v > vmax) vmax = v;
+        if (v < vmin) vmin = v;
+      }
+    scene.vScale = Math.max(vmax, vmin);
+    // Ускорение: по разностям соседних кадров (для масштаба стрелки).
+    let amax = 1e-6;
+    for (let k = 1; k < scene.frames.length; k++) {
+      const dt = scene.frames[k][0] - scene.frames[k - 1][0];
+      if (dt <= 0) continue;
+      for (let bi = 0; bi < scene.frames[k][1].length; bi++) {
+        const a = scene.frames[k][1][bi], b = scene.frames[k - 1][1][bi];
+        const ax = (a[2] - b[2]) / dt, ay = (a[3] - b[3]) / dt;
+        const m = Math.hypot(ax, ay);
+        if (m > amax) amax = m;
+      }
+    }
+    scene.aScale = amax;
+    if (scene.overlay === "river") {
+      // Исходные скорости для разложения: из полей формы (курс и течение).
+      const val = n => {
+        const f = (scene.fields || []).find(q => q.name === n);
+        return f ? f.value : 0;
+      };
+      const beta = (val("boatAngleDeg") || 90) * Math.PI / 180;
+      const vb = val("boatSpeed") || 0, vc = val("current") || 0;
+      scene.riverBoatVel = [vb * Math.cos(beta), vb * Math.sin(beta)];
+      scene.riverCurrentVel = [vc, 0];
+    }
+    // Размерные линии: геометрия из кадров + значения из полей формы.
+    {
+      const val = n => {
+        const f = (scene.fields || []).find(q => q.name === n);
+        return f ? f.value : 0;
+      };
+      const p0 = scene.frames[0][1][0];
+      const last = scene.frames[scene.frames.length - 1][1][0];
+      let maxY = -1e9, minY = 1e9, minX = 1e9;
+      for (const fr of scene.frames) {
+        maxY = Math.max(maxY, fr[1][0][1]);
+        minY = Math.min(minY, fr[1][0][1]);
+        minX = Math.min(minX, fr[1][0][0]);
+      }
+      // Размерные линии БЕЗ конфликта с траекторией: вертикальные (h/H/W)
+      // проводим левее ВСЕЙ траектории, горизонтальные (S/L) — ниже ВСЕЙ
+      // траектории. Зазор в мировых координатах = 70px / масштаб канваса
+      // (масштаб на момент построения), чтобы при любом зуме линия
+      // отстояла от пути на ~70px и подписи векторов могли размещаться
+      // у своих середин без «объездов». Подпись размерной линии — наружу
+      // от линии (side=-1 для левых, side=1 для нижних).
+      const view0 = viewOf(scene);
+      const cvW = cv.width, cvH = cv.height;
+      const s0 = Math.min(cvW / (2 * view0.hw), cvH / (2 * view0.hh));
+      let gap = 70 / s0; // ~70px зазора в метрах
+      // но не более 16% полуоси: при узком канвасе зазор ужимается,
+      // чтобы линия с подписью влезла в рамку (запас viewOf = 0.22)
+      gap = Math.min(gap, view0.hw * 0.16, view0.hh * 0.16);
+      const xLeft = minX - gap;   // вертикальные линии — левее трека
+      const yDown = minY - gap;   // горизонтальные — ниже трека
+      const dims = [];
+      if (scene.id === "free_fall") {
+        // h — СТАТИЧНАЯ начальная высота: подпись у СЕРЕДИНЫ размерной
+        // линии, СЛЕВА от черты (side −1) — как в гор. броске; подальше
+        // от движущихся векторов v/g у траектории. Размерная линия на
+        // уроке не «ездит» за телом. toFixed(1): шаг слайдера 0.5 м —
+        // честное «h = 20.5 м», а не округлённое «h = 21 м».
+        dims.push({ x1: xLeft, y1: 0, x2: xLeft, y2: p0[1],
+                    label: `h = ${val("height").toFixed(1)} м`, side: -1 });      }
+      if (scene.id === "horiz_throw") {
+        // h — начальная высота над землёй (линия левее трека)
+        dims.push({ x1: xLeft, y1: 0, x2: xLeft, y2: p0[1],
+                    label: `h = ${val("height").toFixed(0)} м`, side: -1 });
+      }
+      if (scene.id === "angled_throw") {
+        // H — максимальная высота подъёма (левее трека),
+        // S — дальность полёта (ниже трека)
+        dims.push({ x1: xLeft, y1: 0, x2: xLeft, y2: maxY,
+                    label: `H = ${(maxY).toFixed(1)} м`, side: -1 });
+        dims.push({ x1: p0[0], y1: yDown, x2: last[0], y2: yDown,
+                    label: `S = ${(last[0] - p0[0]).toFixed(1)} м`, side: 1 });
+      }
+      if (scene.id === "horiz_throw") {
+        // S — дальность горизонтального броска (ниже трека)
+        dims.push({ x1: p0[0], y1: yDown, x2: last[0], y2: yDown,
+                    label: `S = ${(last[0] - p0[0]).toFixed(1)} м`, side: 1 });
+      }
+      if (scene.id === "uniform" || scene.id === "accel" || scene.id === "avg_speed") {
+        // L — путь: реальная длина траектории (при развороте отличается
+        // от перемещения — это одна из тем сцены accel)
+        let path = 0;
+        for (let k = 1; k < scene.frames.length; k++)
+          path += Math.abs(scene.frames[k][1][0][0] - scene.frames[k - 1][1][0][0]);
+        dims.push({ x1: p0[0], y1: yDown, x2: last[0], y2: yDown,
+                    label: `L = ${path.toFixed(0)} м`, side: 1 });
+      }
+      if (scene.overlay === "river") {
+        // W — ширина реки левее всего трека лодки
+        dims.push({ x1: xLeft, y1: 0, x2: xLeft, y2: scene.riverWidth,
+                    label: `W = ${scene.riverWidth.toFixed(0)} м`, side: -1 });
+      }
+      scene.dims = dims;
+    }
+    if (scene.overlay === "circle") {
+      // Центр и радиус — ТОЧНЫЕ из движка (сила центральная, центр
+      // аналитический). Фолбэк на среднее по кадрам оставляем для
+      // совместимости, но оно смещено при нецелом числе оборотов.
+      if (scene.circleCenter && scene.circleCenter.length === 2) {
+        const c = scene.circleCenter;
+        scene.circleCenter = [c[0], c[1]];
+        scene.circleRadius = (scene.circleRadius ||
+          Math.hypot(scene.frames[0][1][0][0] - c[0],
+                     scene.frames[0][1][0][1] - c[1])).toFixed(1);
+      } else {
+        let cx = 0, cy = 0;
+        for (const fr of scene.frames) { cx += fr[1][0][0]; cy += fr[1][0][1]; }
+        cx /= scene.frames.length; cy /= scene.frames.length;
+        scene.circleCenter = [cx, cy];
+        scene.circleRadius = Math.hypot(
+          scene.frames[0][1][0][0] - cx, scene.frames[0][1][0][1] - cy).toFixed(1);
+      }
+    }
     state.scenes[state.curId] = scene;
     // Форму обновляем клампнутыми значениями с сервера (диапазоны — истина).
     state.lastFields[state.curId] = Object.fromEntries(
@@ -617,6 +1610,7 @@ async function simulate() {
     $("simStatus").textContent = "ошибка: " + e.message;
   } finally {
     btn.disabled = false;
+    simInFlight = false;
   }
 }
 $("simBtn").addEventListener("click", simulate);
@@ -709,20 +1703,66 @@ cv.addEventListener("touchmove", e => {
   }
 }, { passive: true });
 
+// ---------- Панель «Теория и формулы» ----------
+// Красивая запись формул: t_пад → t<sub>пад</sub>, v^2 → v<sup>2</sup>,
+// векторные величины получают стрелку над буквой (v⃗, g⃗ — как в
+// учебнике). Вход — ASCII-строка из scenes.cpp, выход — HTML.
+function pretty(f) {
+  let h = f;
+  // 1) векторные буквы: одиночная латинская v/g/a/F/s/p/E в позиции
+  //    терма — окружена не-буквами с обеих сторон (перед ней начало,
+  //    пробел или знак; после неё — граница терма: пробел, знак
+  //    операции/равенства, скобка, точка, конец строки). НЕ после
+  //    подчёркивания (там индекс) и НЕ с индексом-цифрой рядом
+  //    (v₀, v₁, v₂ уже несут индекс — стрелка не нужна, это компоненты).
+  h = h.replace(/(^|[\s=+−*/·,()|])([vgasFpE])(?=[\s=+−*/·,()|]|$)/g,
+    '$1<i class="vec">$2</i>');
+  // 2) подстрочные индексы: X_абв → X<sub>абв</sub> (буквы любого
+  //    алфавита, включая русские t_пад, h_max, v_ср.пути).
+  //    Векторные термы (сложение скоростей: v_отн, v_пер, v_абс)
+  //    дополнительно получают стрелку над базовой буквой.
+  h = h.replace(/([vgasFpE])_(отн|пер|абс|ср\.перем)/g,
+    '<i class="vec">$1</i>_$2');
+  h = h.replace(/([A-Za-zА-Яа-я₀-₉²³]|>)_([A-Za-zА-Яа-я.]+)/g,
+    '$1<sub>$2</sub>');
+  // 3) надстрочная степень: ^2 → <sup>2</sup>
+  h = h.replace(/\^([0-9]+)/g, '<sup>$1</sup>');
+  return h;
+}
+function openTheory() {
+  const sc = state.cur;
+  if (!sc) return;
+  $("theoryTitle").textContent = sc.title;
+  $("theoryText").textContent = sc.theory || "Теория для этой сцена ещё не заполнена.";
+  $("theoryFormulas").innerHTML = (sc.formulas || []).map(f =>
+    `<div class="frm"><span class="f">${pretty(f.formula)}</span>` +
+    `<span class="m">${f.meaning}</span></div>`).join("");
+  $("theoryOverlay").classList.add("open");
+}
+$("theoryBtn").addEventListener("click", openTheory);
+$("theoryClose").addEventListener("click", () =>
+  $("theoryOverlay").classList.remove("open"));
+$("theoryOverlay").addEventListener("click", e => {
+  if (e.target === e.currentTarget) e.currentTarget.classList.remove("open");
+});
+window.addEventListener("keydown", e => {
+  if (e.code === "Escape") $("theoryOverlay").classList.remove("open");
+});
+
 // ---------- Инициализация ----------
 (function init() {
-  const tabs = $("tabs");
-  for (const id of SCENE_IDS) {
+  // Разделы (верхняя строка вкладок)
+  const secs = $("sections");
+  for (const [secId, secTitle] of SECTIONS) {
     const b = document.createElement("button");
-    b.textContent = SCENE_TITLES[id];
-    b.dataset.id = id;
-    b.addEventListener("click", () => selectScene(id));
-    tabs.appendChild(b);
+    b.textContent = secTitle;
+    b.dataset.sec = secId;
+    b.addEventListener("click", () => selectSection(secId));
+    secs.appendChild(b);
   }
   resize();
-  selectScene(SCENE_IDS[0]);
-  // Первая сцена — сразу посчитать, чтобы плеер не был пустым.
-  simulate();
+  // Первый раздел → его первый подраздел → автосимуляция в selectScene.
+  selectSection(SECTIONS[0][0]);
 })();
 </script>
 </body>
