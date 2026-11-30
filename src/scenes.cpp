@@ -49,7 +49,13 @@ SceneMeta buildUniform(World& w, const UniformParams& p) {
     meta.id = "uniform";
     meta.section = "kinematics";
     meta.title = "Равномерное движение";
-    meta.subtitle = "L = v·t · v = " + std::to_string(p.v0) + " м/с";
+    // Длительность участка — явное поле; в подписи сразу расчёт пути:
+    // учитель видит, что длительность задаётся числом, и чему равен L
+    char sub[160];
+    std::snprintf(sub, sizeof(sub),
+                  "v = %.1f м/с, t = %.1f с → L = v·t = %.1f м",
+                  p.v0, p.duration, std::abs(p.v0) * p.duration);
+    meta.subtitle = sub;
     meta.notes = "Тело движется по прямой с постоянной скоростью: за равные "
                  "промежутки времени — одинаковые перемещения. След — прямая, "
                  "стрелка скорости не меняется ни по модулю, ни по направлению.";
@@ -64,7 +70,7 @@ SceneMeta buildUniform(World& w, const UniformParams& p) {
     };
     meta.integrator = "verlet-velocity";
     meta.dt = 1.0 / 240.0;
-    meta.duration = p.duration > 0.0 ? p.duration : 12.0;
+    meta.duration = std::max(p.duration, 0.5); // t задано полем (≥ 1 с)
     meta.sampleEvery = 4;
     meta.showVelocity = true;
     meta.bodies = {
@@ -72,7 +78,10 @@ SceneMeta buildUniform(World& w, const UniformParams& p) {
     };
     meta.fields = {
         {"v0", "скорость", "м/с", -40.0, 40.0, 0.5, p.v0},
-        {"duration", "длительность (0 = авто)", "с", 0, 60, 1, p.duration},
+        {"duration", "длительность участка", "с", 1.0, 60.0, 0.5, p.duration},
+        // Связанное поле: L = v·t (форма обновляет его с сервера; ввод
+        // L пересчитывает t = L/|v| на клиенте — см. buildForm)
+        {"L", "путь", "м", 0.5, 2400.0, 5.0, std::abs(p.v0) * p.duration},
     };
     meta.totalEnergy = [](const std::vector<Body>& bs) {
         return 0.5 * bs[0].mass * bs[0].vel.len2();
@@ -91,54 +100,54 @@ UniformParams makeUniformParams(const std::map<std::string, double>& in) {
     UniformParams p;
     p.v0 = field("v0", get(in, "v0", p.v0));
     p.duration = field("duration", get(in, "duration", p.duration));
+    // Прямой вызов /simulate с путём вместо времени: t = L/|v|. Форма
+    // всегда присылает и длительность — она в приоритете.
+    if (!in.count("duration") && in.count("L")) {
+        const double v = std::abs(p.v0);
+        if (v > 0.5)
+            p.duration = field("duration",
+                               field("L", get(in, "L", 0.0)) / v);
+    }
     return p;
 }
 
 // ---------------- Кинематика: средняя скорость пути ----------------
 
 SceneMeta buildAvgSpeed(World& w, const AvgSpeedParams& p) {
-    // Два последовательных участка одинаковой длины, между ними пауза.
-    // Классика ЦТ: средняя скорость НЕ равна среднему арифметическому.
+    // Два последовательных участка, расписание по ВРЕМЕНИ: t₁ секунд со
+    // скоростью v₁, пауза, затем t₂ секунд со скоростью v₂. Длины
+    // выводятся: S₁ = v₁t₁, S₂ = v₂t₂; граница — на конце 1-го участка.
+    // Классика ЦТ: средняя скорость НЕ равна среднему арифметическому
+    // (равна ему только при равных ВРЕМЕНАХ участков).
     Body car;
     car.setMass(1000.0);
     car.pos = {0.0, 0.5};
     car.radius = 0.9;
     w.addBody(car);
 
-    // Расписание по пройденному пути: v1 до x=L, пауза (по времени,
-    // отсчитываемому от момента достижения границы), затем v2.
-    // Момент достижения границы запоминаем в y-координате «часов»:
-    // используем внешнюю Capture-переменную нельзя (lambda без состояния),
-    // поэтому храним момент в pos.y тела (физически не используется).
-    const double L = p.length, v1 = p.v1, v2 = p.v2, pause = p.pause;
-    w.setForces([L, v1, v2, pause](std::vector<Body>& bodies) {
+    // Часы фазы — mutable-состояние лямбды (ForceFn = std::function:
+    // копия замыкания живёт в World, состояние тикает между шагами).
+    // Раньше фазу хранили в pos.y тела — на паузе машина «всплывала»
+    // вверх на длительность паузы.
+    const double v1 = p.v1, v2 = p.v2, t1 = p.t1, t2 = p.t2,
+                 pause = p.pause;
+    w.setForces([v1, v2, t1, t2, pause, clk = 0.0](std::vector<Body>& bodies) mutable {
         Body& b = bodies[0];
+        clk += 1.0 / 240.0; // dt шага = meta.dt
         double target;
-        if (b.pos.x < L) {
-            target = v1;
-            b.pos.y = -1.0; // ещё не доехали: метка фазы
-        } else if (b.pos.y < 0.0) {
-            b.pos.y = 0.0;  // только что доехали до границы: старт паузы
-            b.vel.x = 0.0;
-            target = 0.0;
-        } else if (b.pos.y < pause) {
-            b.pos.y += 1.0 / 240.0; // пауза тикает (dt известен: 1/240)
-            target = 0.0;
-        } else {
-            target = v2;
-        }
-        // Скорость меняем РЕЗКО, скачком: расписание v1 → 0 → v2 —
+        if (clk < t1)                    target = v1; // 1-й участок
+        else if (clk < t1 + pause)       target = 0.0; // пауза
+        else if (clk < t1 + pause + t2)  target = v2; // 2-й участок
+        else                             target = 0.0; // доехали: стоим
+        // Скорость меняем РЕЗКО, скачком: расписание v₁ → 0 → v₂ → 0 —
         // идеализация участками, на графике v(t) нужна ступенька.
-        // Релаксация F = m·(v_ц − v)/τ сглаживала переход в плавную
-        // горку за ~τ = 0.08 с — на графике скорость менялась
-        // «постепенно», а по условию задачи смена мгновенная.
         b.vel.x = target;
     });
     w.setIntegrator(std::make_unique<VelocityVerlet>());
 
-    const double t1 = L / (v1 != 0.0 ? v1 : 1.0);
-    const double t2 = pause + L / (v2 != 0.0 ? v2 : 1.0);
-    const double vAvg = (2.0 * L) / (t1 + t2);
+    const double s1 = v1 * t1, s2 = v2 * t2;
+    const double tTotal = t1 + pause + t2;
+    const double vAvg = (s1 + s2) / tTotal;
 
     SceneMeta meta;
     meta.id = "avg_speed";
@@ -146,38 +155,42 @@ SceneMeta buildAvgSpeed(World& w, const AvgSpeedParams& p) {
     meta.title = "Средняя скорость";
     char sub[200];
     std::snprintf(sub, sizeof(sub),
-                  "v_ср = L_общ/t_общ = 2L/(L/v₁ + L/v₂) = %.2f м/с", vAvg);
+                  "S = v₁t₁ + v₂t₂ = %.0f м, t_общ = %.1f с → "
+                  "v_ср = S/t_общ = %.2f м/с", s1 + s2, tTotal, vAvg);
     meta.subtitle = sub;
-    meta.notes = "Два участка одинаковой длины с разными скоростями. "
+    meta.notes = "Два участка по времени: t₁ секунд со скоростью v₁, "
+                 "затем (с паузой или без) t₂ секунд со скоростью v₂. "
                  "Средняя скорость пути — весь путь ко ВСЕМУ времени "
-                 "(включая паузу). Она меньше среднего арифметического "
-                 "(v₁+v₂)/2, потому что на медленном участке тело "
-                 "проводит больше времени.";
+                 "(включая паузу). При равных ВРЕМЕНАХ участков она равна "
+                 "среднему арифметическому, при равных ПУТЯХ — меньше.";
     meta.theory = "Средняя скорость пути — отношение всего пройденного "
                   "пути ко всему времени движения (включая остановки!). "
                   "Средняя скорость перемещения — модуль перемещения, "
-                  "делённый на всё время. Для двух равных участков пути "
-                  "средняя скорость равна гармоническому среднему, а не "
-                  "арифметическому.";
+                  "делённый на всё время. Для участков, заданных временем: "
+                  "v_ср = (v₁t₁ + v₂t₂)/(t₁ + t₂) — среднее, взвешенное "
+                  "временем; для равных путей сворачивается в гармоническое "
+                  "среднее 2v₁v₂/(v₁ + v₂).";
     meta.formulas = {
         {"v_ср.пути = L_общ / t_общ", "весь путь, делённый на всё время"},
+        {"v_ср = (v₁t₁ + v₂t₂) / (t₁ + t₂)", "участки, заданные временем"},
         {"v_ср = 2v₁v₂ / (v₁ + v₂)", "два равных участка пути (гармоническое среднее)"},
         {"|v_ср.перем| = |s_общ| / t_общ", "средняя скорость перемещения"},
     };
     meta.integrator = "verlet-velocity";
     meta.dt = 1.0 / 240.0;
-    meta.duration = 1.15 * (t1 + t2) + 1.5;
+    meta.duration = 1.15 * tTotal + 1.0; // хвост — секунда покоя в конце
     meta.sampleEvery = 4;
     meta.showVelocity = true;
-    // Граница участков на x = L: видно, где v₁ сменяется паузой и v₂
-    meta.markers = { {L, "граница участков (x = L)"} };
+    // Граница участков на конце 1-го: видно, где v₁ сменяется паузой и v₂
+    meta.markers = { {s1, "граница участков (x = S₁ = v₁t₁)"} };
     meta.bodies = {
         {"тело", 1000.0, 0.9, false, "#ffb347", "#ff7b00", "#8c5a1e"},
     };
     meta.fields = {
         {"v1", "скорость на 1-м участке", "м/с", 1.0, 40.0, 0.5, p.v1},
+        {"t1", "длительность 1-го участка", "с", 0.5, 60.0, 0.5, p.t1},
         {"v2", "скорость на 2-м участке", "м/с", 1.0, 40.0, 0.5, p.v2},
-        {"length", "длина одного участка", "м", 50.0, 2000.0, 10.0, p.length},
+        {"t2", "длительность 2-го участка", "с", 0.5, 60.0, 0.5, p.t2},
         {"pause", "остановка между участками", "с", 0.0, 60.0, 1.0, p.pause},
     };
     meta.totalEnergy = [](const std::vector<Body>& bs) {
@@ -197,7 +210,8 @@ AvgSpeedParams makeAvgSpeedParams(const std::map<std::string, double>& in) {
     AvgSpeedParams p;
     p.v1 = field("v1", get(in, "v1", p.v1));
     p.v2 = field("v2", get(in, "v2", p.v2));
-    p.length = field("length", get(in, "length", p.length));
+    p.t1 = field("t1", get(in, "t1", p.t1));
+    p.t2 = field("t2", get(in, "t2", p.t2));
     p.pause = field("pause", get(in, "pause", p.pause));
     return p;
 }
@@ -219,14 +233,24 @@ SceneMeta buildAccel(World& w, const AccelParams& p) {
 
     // Остановка (если a против v): t_ост = -v0/a; путь торможения v0²/(2|a|).
     const double tStop = (p.a != 0.0 && p.v0 * p.a < 0.0) ? -p.v0 / p.a : 0.0;
+    // Эффективная длительность: ЯВНОЕ поле t («сколько длится разгон»)
+    // или авто по физике — разгон до |v₀|+10 м/с либо до разворота.
+    const double vRef = std::max(std::abs(p.v0) + 10.0, 10.0);
+    const double tAuto = p.a != 0.0 ? 2.0 * vRef / std::abs(p.a)
+                                    : 2.0 * std::abs(p.v0) + 12.0;
+    const double tEff = p.duration > 0.0 ? p.duration
+                    : std::max({12.0, tStop * 2.4 + 2.0, tAuto * 0.8});
 
     SceneMeta meta;
     meta.id = "accel";
     meta.section = "kinematics";
     meta.title = "Равноускоренное движение";
-    char sub[200];
+    char sub[220];
+    // В подписи — длительность и рассчитанный путь: t видно и при авто
     std::snprintf(sub, sizeof(sub),
-                  "v = v₀ + at · v₀ = %.1f м/с, a = %.2f м/с²", p.v0, p.a);
+                  "v₀ = %.1f м/с, a = %.2f м/с² · t = %.1f с → "
+                  "S = v₀t + at²/2 = %.1f м",
+                  p.v0, p.a, tEff, p.v0 * tEff + 0.5 * p.a * tEff * tEff);
     meta.subtitle = sub;
     meta.notes = "Скорость меняется линейно, путь — квадратично. Стрелка "
                  "скорости растёт/убывает равномерно, стрелка ускорения "
@@ -248,12 +272,7 @@ SceneMeta buildAccel(World& w, const AccelParams& p) {
     };
     meta.integrator = "verlet-velocity";
     meta.dt = 1.0 / 240.0;
-    // Авто-длительность: разгон с нуля до |v0|+10 м/с либо от v0 до разворота.
-    const double vRef = std::max(std::abs(p.v0) + 10.0, 10.0);
-    const double tAuto = p.a != 0.0 ? 2.0 * vRef / std::abs(p.a)
-                                    : 2.0 * std::abs(p.v0) + 12.0;
-    meta.duration = p.duration > 0.0 ? p.duration
-                    : std::max({12.0, tStop * 2.4 + 2.0, tAuto * 0.8});
+    meta.duration = tEff;
     meta.sampleEvery = 4;
     meta.showVelocity = true;
     meta.showAccel = true;
@@ -263,7 +282,11 @@ SceneMeta buildAccel(World& w, const AccelParams& p) {
     meta.fields = {
         {"v0", "начальная скорость", "м/с", -40.0, 40.0, 0.5, p.v0},
         {"a", "ускорение", "м/с²", -10.0, 10.0, 0.1, p.a},
-        {"duration", "длительность (0 = авто)", "с", 0, 60, 1, p.duration},
+        {"duration", "длительность, с (0 — авто)", "с", 0, 60, 0.5, p.duration},
+        // Связанное поле: S = v₀t + at²/2 (следует за t/v₀/a; ввод S
+        // решает квадратное уравнение — см. buildForm и makeAccelParams)
+        {"S", "путь", "м", 0.5, 5000.0, 5.0,
+         p.v0 * tEff + 0.5 * p.a * tEff * tEff},
     };
     meta.totalEnergy = [](const std::vector<Body>& bs) {
         // Работа внешней силы не сохраняет E — в HUD это видно и полезно.
@@ -284,6 +307,21 @@ AccelParams makeAccelParams(const std::map<std::string, double>& in) {
     p.v0 = field("v0", get(in, "v0", p.v0));
     p.a = field("a", get(in, "a", p.a));
     p.duration = field("duration", get(in, "duration", p.duration));
+    // Прямой вызов /simulate с путём вместо времени: первое достижение
+    // S из S = v₀t + at²/2 → t = (−v₀ + √(v₀² + 2aS))/a; при a ≈ 0 —
+    // равномерное t = S/|v₀|. Форма всегда присылает длительность —
+    // она в приоритете.
+    if (!in.count("duration") && in.count("S")) {
+        const double S = field("S", get(in, "S", 0.0));
+        double t = -1.0;
+        if (std::abs(p.a) > 1e-9) {
+            const double disc = p.v0 * p.v0 + 2.0 * p.a * S;
+            if (disc >= 0.0) t = (-p.v0 + std::sqrt(disc)) / p.a;
+        } else if (std::abs(p.v0) > 0.5) {
+            t = S / std::abs(p.v0);
+        }
+        if (t > 0.0) p.duration = field("duration", t);
+    }
     return p;
 }
 

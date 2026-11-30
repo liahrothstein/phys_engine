@@ -583,7 +583,13 @@ function draw() {
   // Тела: ядро + ореол свечения (как drawGlow в PNG-рендере)
   scene.bodies.forEach((bm, bi) => {
     const p = project(st.bodies[bi], view, w, h);
-    const r = Math.max(2.2 * devicePixelRatio, bm.radius * s);
+    // Точка тела — одинаковый ЭКРАННЫЙ размер на любом масштабе:
+    // физический радиус × масштаб давал на крупных сценах (падение с
+    // h = 200 м) крапинку 2px, на мелких (спутник, круг) — пятно 24px.
+    // Точка — МАРКЕР тела, как мелом на доске: фикс. 9 CSS-px. Статичным
+    // телам (опоры/стены, если появятся) — физический размер.
+    const r = bm.isStatic ? Math.max(2.2 * devicePixelRatio, bm.radius * s)
+                          : 9 * devicePixelRatio;
     if (!bm.isStatic) { // ореол
       const hr = 3 * r;
       const g = ctx.createRadialGradient(p[0], p[1], 0, p[0], p[1], hr);

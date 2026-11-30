@@ -681,7 +681,13 @@ function draw() {
   // Тела: ядро + ореол свечения (как drawGlow в PNG-рендере)
   scene.bodies.forEach((bm, bi) => {
     const p = project(st.bodies[bi], view, w, h);
-    const r = Math.max(2.2 * devicePixelRatio, bm.radius * s);
+    // Точка тела — одинаковый ЭКРАННЫЙ размер на любом масштабе:
+    // физический радиус × масштаб давал на крупных сценах (падение с
+    // h = 200 м) крапинку 2px, на мелких (спутник, круг) — пятно 24px.
+    // Точка — МАРКЕР тела, как мелом на доске: фикс. 9 CSS-px. Статичным
+    // телам (опоры/стены, если появятся) — физический размер.
+    const r = bm.isStatic ? Math.max(2.2 * devicePixelRatio, bm.radius * s)
+                          : 9 * devicePixelRatio;
     if (!bm.isStatic) { // ореол
       const hr = 3 * r;
       const g = ctx.createRadialGradient(p[0], p[1], 0, p[0], p[1], hr);
@@ -1438,6 +1444,40 @@ function buildForm(id) {
     const n = div.querySelector("input[type=number]");
     r.addEventListener("input", () => { n.value = r.value; $("val_" + f.name).textContent = r.value; });
     n.addEventListener("input", () => { r.value = n.value; $("val_" + f.name).textContent = n.value; });
+    // Связанное поле пути: L (равномерное) / S (равноускоренное) — ввод
+    // пути пересчитывает длительность (t = L/|v|; S = v₀t + at²/2 →
+    // первое достижение S — меньший корень). Ввод времени/скорости —
+    // путь следует из ответа сервера после «Обновить» (форма строится
+    // из присылаемых полей, значение L/S — производное).
+    if (f.name === "L" || f.name === "S") {
+      const solve = () => {
+        const num = (id) => {
+          const el = document.getElementById("n_" + id);
+          return el && el.value !== "" ? +el.value : 0;
+        };
+        let t = NaN;
+        if (state.curId === "uniform") {
+          const v = Math.abs(num("v0"));
+          if (v >= 0.5) t = num("L") / v;
+        } else if (state.curId === "accel") {
+          const v0 = num("v0"), a = num("a"), S = num("S");
+          if (Math.abs(a) >= 0.05) {
+            const d = v0 * v0 + 2 * a * S; // дискриминант
+            if (d >= 0) t = (-v0 + Math.sqrt(d)) / a; // 1-е достижение S
+          } else if (Math.abs(v0) >= 0.5) t = S / Math.abs(v0);
+        }
+        if (isFinite(t) && t > 0) {
+          const fd = fieldsOf(state.curId).find((x) => x.name === "duration");
+          t = Math.min(Math.max(t, fd.min), fd.max);
+          const nD = document.getElementById("n_duration");
+          const rD = document.getElementById("r_duration");
+          nD.value = t; rD.value = t;
+          $("val_duration").textContent = Math.round(t * 10) / 10;
+        }
+      };
+      n.addEventListener("input", solve);
+      r.addEventListener("input", solve);
+    }
   }
 }
 

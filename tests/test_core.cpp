@@ -214,19 +214,54 @@ TEST_CASE("Кинематика: сложение скоростей — сно�
     CHECK(b.vel.len() == doctest::Approx(5.0).epsilon(1e-9));
 }
 
-TEST_CASE("Кинематика: средняя скорость 2v₁v₂/(v₁+v₂)") {
+TEST_CASE("Кинематика: поле пути пересчитывает длительность") {
     using namespace phys;
-    // Аналитика формулы (модель с паузой проверяется на «физичность» в E2E).
-    const double v1 = 10.0, v2 = 30.0, L = 600.0;
-    const double t1 = L / v1, t2 = L / v2;
-    const double vAvg = 2.0 * L / (t1 + t2);
-    CHECK(vAvg == doctest::Approx(15.0).epsilon(1e-9)); // 2·10·30/40
+    std::map<std::string, double> in;
+    // Равномерное: t = L/|v| = 100/20 = 5 с (L без длительности).
+    in = {{"v0", 20.0}, {"L", 100.0}};
+    auto pu = scenes::makeUniformParams(in);
+    CHECK(pu.duration == doctest::Approx(5.0).epsilon(1e-9));
+    // Длительность в приоритете: форма всегда присылает оба поля.
+    in = {{"v0", 10.0}, {"duration", 8.0}, {"L", 999.0}};
+    pu = scenes::makeUniformParams(in);
+    CHECK(pu.duration == doctest::Approx(8.0).epsilon(1e-9));
+    // Равноускоренное: первое достижение S = 100 из состояния v₀ = 5,
+    // a = 2: t = (−5 + √(25 + 400))/2 ≈ 7.81 с.
+    in = {{"v0", 5.0}, {"a", 2.0}, {"S", 100.0}};
+    auto pa = scenes::makeAccelParams(in);
+    CHECK(pa.duration == doctest::Approx((-5.0 + std::sqrt(425.0)) / 2.0)
+                              .epsilon(1e-9));
+    // Торможение с разворотом: x = 5t − t² впервые достигает 6 при t = 2
+    // (второй корень t = 3 — уже на возврате, берём первый).
+    in = {{"v0", 5.0}, {"a", -2.0}, {"S", 6.0}};
+    pa = scenes::makeAccelParams(in);
+    CHECK(pa.duration == doctest::Approx(2.0).epsilon(1e-9));
+}
+
+TEST_CASE("Кинематика: средняя скорость по участкам времени") {
+    using namespace phys;
+    // Равные ВРЕМЕНА (6 с + 2 с): v_ср = (10·6 + 30·2)/8 = 15 м/с.
+    CHECK((10.0 * 6.0 + 30.0 * 2.0) / 8.0 ==
+          doctest::Approx(15.0).epsilon(1e-9));
+    // Равные ПУТИ — гармоническое среднее: 2·10·30/40 = 15 м/с.
+    CHECK(2.0 * 10.0 * 30.0 / (10.0 + 30.0) ==
+          doctest::Approx(15.0).epsilon(1e-9));
 
     World w;
     auto meta = scenes::buildAvgSpeed(w, scenes::AvgSpeedParams{
-        .v1 = v1, .v2 = v2, .length = L, .pause = 0.0});
-    // Прогон не длиннее разумного и заканчивается на втором участке.
-    CHECK(meta.duration < 120.0);
+        .v1 = 10.0, .v2 = 30.0, .t1 = 6.0, .t2 = 2.0, .pause = 0.0});
+    // Длины выводятся: граница участков на S₁ = v₁t₁ = 60 м.
+    CHECK(meta.markers.at(0).first == doctest::Approx(60.0).epsilon(1e-9));
+    CHECK(meta.duration < 15.0);
+
+    // Полный прогон: расписание по времени, затем покой. Часы фазы —
+    // в лямбде, pos.y тела не трогаются (старый hack «всплывал» вверх).
+    double t = 0.0;
+    while (t < meta.duration) { w.step(meta.dt); t += meta.dt; }
+    const auto& b = w.bodies()[0];
+    CHECK(b.pos.x == doctest::Approx(120.0).epsilon(3e-3)); // 10·6 + 30·2
+    CHECK(b.pos.y == doctest::Approx(0.5).epsilon(1e-9));   // не всплыла
+    CHECK(b.vel.x == doctest::Approx(0.0).epsilon(1e-9));  // доехали: стоим
 }
 
 TEST_CASE("Мини-JSON: парсер запросов сервера") {
