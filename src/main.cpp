@@ -27,14 +27,19 @@ int runWithOutdir(const std::string& outDir); // демо с заданным к
 
 namespace {
 
-// Экспорт траекторий сцены в JSON (дефолтные параметры). Кадры — мировые
-// координаты; RT-плеер проецирует их сам, зум и пан — без пересчёта физики.
-int exportScene(const std::string& sceneId, const std::string& path) {
+// Экспорт траекторий сцены в JSON. Доп. пары аргументов «ключ число» —
+// значения полей формы сцены (клампятся по диапазонам): например
+// «physengine export hooke out.json conn 1».
+int exportScene(const std::string& sceneId, const std::string& path,
+                int argc, char** argv) {
+    std::map<std::string, double> params;
+    for (int i = 4; i + 1 < argc; i += 2)
+        params[argv[i]] = std::atof(argv[i + 1]);
+
     phys::World world;
     phys::scenes::SceneMeta meta;
-    if (!phys::scenes::buildScene(sceneId, {}, world, meta)) {
-        std::printf("export: неизвестная сцена '%s' (stars | oscillator | ballistics)\n",
-                    sceneId.c_str());
+    if (!phys::scenes::buildScene(sceneId, params, world, meta)) {
+        std::printf("export: неизвестная сцена '%s'\n", sceneId.c_str());
         return 2;
     }
 
@@ -57,11 +62,13 @@ void usage() {
         "использование:\n"
         "  physengine              smoke-тест (свободное падение)\n"
         "  physengine demo [--outdir DIR]        демо «двойная звезда» (PNG+CSV)\n"
-        "  physengine export <сцена> <out.json>  траектории сцены в JSON\n"
+        "  physengine export <сцена> <out.json> [ключ значение …]  JSON сцены\n"
         "  physengine serve [--port N]           интерактивный UI (N=0 — авто)\n"
-        "сцены: кинематика — uniform | avg_speed | accel | decel |\n"
-        "       uturn | free_fall | horiz_throw | angled_throw |\n"
-        "       river_crossing | circular\n"
+        "сцены: кинематика — uniform | avg_speed | accel | decel | uturn |\n"
+        "       free_fall | horiz_throw | angled_throw | river_crossing | circular\n"
+        "       динамика — net_force | third_law | hooke | friction | incline |\n"
+        "       stack | atwood | elevator | gravitation | orbit | car_turn |\n"
+        "       vert_circle\n"
         "       механика — stars | oscillator | ballistics\n");
 }
 
@@ -83,12 +90,12 @@ int main(int argc, char** argv) {
             return demo_stars::runWithOutdir(outDir);
         }
         if (mode == "export") {
-            // physengine export <scene> <out.json>
+            // physengine export <scene> <out.json> [key value ...]
             if (argc < 4) {
                 usage();
                 return 2;
             }
-            return exportScene(argv[2], argv[3]);
+            return exportScene(argv[2], argv[3], argc, argv);
         }
         if (mode == "serve") {
             // physengine serve [--port N] — N=0/нет — свободный порт.

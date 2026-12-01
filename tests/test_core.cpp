@@ -318,3 +318,354 @@ TEST_CASE("Экспортёр: JSON сцены валиден и физика с
     CHECK(m1Actual <= 10.0);   // кламп по max
     CHECK(m1Actual >= 0.5);    // кламп по min
 }
+
+// ---------- Раздел «Динамика»: формулы конспекта на своих сценах ----------
+
+TEST_CASE("Динамика: равнодействующая и II закон — a = F/m по проекциям") {
+    using namespace phys;
+    scenes::NetForceParams p; // F₁=10@0°, F₂=8@60°, m=2
+    World w;
+    auto meta = scenes::buildNetForce(w, p);
+    // Fx = 10 + 8·cos60 = 14; Fy = 8·sin60; F = √(Fx²+Fy²); a = F/m.
+    const double Fx = 14.0, Fy = 8.0 * std::sqrt(3.0) / 2.0;
+    const double F = std::sqrt(Fx * Fx + Fy * Fy);
+    CHECK(F == doctest::Approx(15.62).epsilon(0.01));
+    // Каталог сил: F₁, F₂, F_рез; значения — векторная сумма.
+    REQUIRE(meta.forceValues != nullptr);
+    auto vals = meta.forceValues(w.bodies(), 0.0);
+    REQUIRE(vals.size() == 3);
+    CHECK(vals[2].x == doctest::Approx(Fx).epsilon(1e-12));
+    CHECK(vals[2].y == doctest::Approx(Fy).epsilon(1e-12));
+    CHECK(std::hypot(vals[2].x, vals[2].y) == doctest::Approx(F).epsilon(1e-12));
+    // Разгон по линии равнодействующей: x = ½·(Fx/m)·t² (ровно 240 шагов:
+    // цикл по t += dt даёт ±1 шаг от накопления ошибки float).
+    for (int i = 0; i < 240; ++i) w.step(meta.dt);
+    const double t1 = 240.0 * meta.dt;
+    CHECK(w.bodies()[0].pos.x ==
+          doctest::Approx(0.5 * Fx / p.m * t1 * t1).epsilon(1e-9));
+    CHECK(w.bodies()[0].pos.y ==
+          doctest::Approx(0.5 * Fy / p.m * t1 * t1).epsilon(1e-9));
+}
+
+TEST_CASE("Динамика: III закон — пара сил, m₁v₁ = m₂v₂") {
+    using namespace phys;
+    scenes::ThirdLawParams p; // m₁=2, m₂=4, F=6, tPush=1
+    World w;
+    auto meta = scenes::buildThirdLaw(w, p);
+    for (int i = 0; i < 480; ++i) w.step(meta.dt);
+    const auto& b1 = w.bodies()[0];
+    const auto& b2 = w.bodies()[1];
+    // После взаимодействия: v = F·tPush/m, импульсы равны по модулю.
+    // Скачок силы на границе окна даёт артефакт Верле ~a·dt/2 — допуск 0.5%.
+    CHECK(b1.vel.x == doctest::Approx(-p.F * p.tPush / p.m1).epsilon(0.005));
+    CHECK(b2.vel.x == doctest::Approx(p.F * p.tPush / p.m2).epsilon(0.005));
+    CHECK(p.m1 * std::abs(b1.vel.x) ==
+          doctest::Approx(p.m2 * b2.vel.x).epsilon(0.005));
+}
+
+TEST_CASE("Динамика: закон Гука — k_пар = k₁+k₂, 1/k_посл = 1/k₁+1/k₂") {
+    using namespace phys;
+    const double g = 9.81, H = 2.2, len0 = 2.0; // высота подвеса в сцене
+    // Параллельно: k_экв = 50, x = mg/k = 0.196 м.
+    {
+        scenes::HookeParams p; // m=1, k1=20, k2=30, параллельно
+        World w;
+        auto meta = scenes::buildHooke(w, p);
+        for (int i = 0; i < 9600; ++i) w.step(meta.dt); // 40 с
+        // Якоря на ±0.25 м: пружины чуть наклонены, равновесие чуть
+        // выше вертикальной оценки x = mg/k (наклон ~0.01 м) — поэтому
+        // абсолютный допуск, а не относительный
+        const double yEq = H - len0 - 1.0 * g / (p.k1 + p.k2);
+        CHECK(std::abs(w.bodies()[0].pos.y - yEq) < 0.02);
+    }
+    // Последовательно: k_экв = k₁k₂/(k₁+k₂) = 12, x = mg/k = 0.817 м;
+    // узел встаёт так, что верхняя пружина растянута на mg/k₁.
+    {
+        scenes::HookeParams p; // m=1, k1=20, k2=30, последовательно
+        p.conn = 1;
+        World w;
+        auto meta = scenes::buildHooke(w, p);
+        for (int i = 0; i < 24000; ++i) w.step(meta.dt); // 100 с — затухло
+        // Верхняя пружина несёт груз ПЛЮС вес узла (m_узла = 0.1):
+        // Δ₁ = (m+m_у)g/k₁; нижняя — только груз: Δ₂ = mg/k₂.
+        const double yEq = H - 2.0 * len0 - 1.1 * g / p.k1 - 1.0 * g / p.k2;
+        CHECK(w.bodies()[0].pos.y == doctest::Approx(yEq).epsilon(0.01));
+        CHECK(w.bodies()[1].pos.y ==
+              doctest::Approx(H - len0 - 1.1 * g / p.k1).epsilon(0.01));
+    }
+}
+
+TEST_CASE("Динамика: трение — сила под углом, a = (F·cosα−μN)/m, N = mg−F·sinα") {
+    using namespace phys;
+    scenes::FrictionParams p; // m=2, μ=0.3, F=12 Н, α=30°, g=9.81
+    const double g = 9.81, ang = p.angleDeg * std::numbers::pi / 180.0;
+    const double Fx = p.F * std::cos(ang), Fy = p.F * std::sin(ang);
+    const double N = p.m * g - Fy;   // приподнимание силой под углом
+    const double fMax = p.mu * N;
+    World w;
+    auto meta = scenes::buildFriction(w, p);
+    // Угол уменьшает прижатие: N = mg − F·sinα < mg, трение меньше
+    CHECK(N < p.m * g);
+    CHECK(N == doctest::Approx(13.62).epsilon(0.01));
+    // F·cosα > μN — скольжение: v(1.5 c) = a·t, a = (F·cosα − μN)/m
+    for (int i = 0; i < 360; ++i) w.step(meta.dt); // 1.5 с
+    CHECK(w.bodies()[0].vel.x ==
+          doctest::Approx((Fx - fMax) / p.m * 1.5).epsilon(0.02));
+    // Малая сила вдоль пола: трение покоя держит — брусок стоит
+    {
+        scenes::FrictionParams q; // F=5 Н, α=0: 5 < μmg = 5.89
+        q.F = 5.0;
+        q.angleDeg = 0.0;
+        World w2;
+        auto m2 = scenes::buildFriction(w2, q);
+        for (int i = 0; i < 240; ++i) w2.step(m2.dt);
+        CHECK(std::abs(w2.bodies()[0].pos.x) < 1e-6);
+    }
+}
+
+TEST_CASE("Динамика: наклонная — a = g(sinα−μcosα), покой при tgα ≤ μ") {
+    using namespace phys;
+    const double g = 9.81;
+    // Скольжение: α = 30°, μ = 0.2.
+    {
+        scenes::InclineParams p;
+        World w;
+        auto meta = scenes::buildIncline(w, p);
+        const double a = g * (std::sin(std::numbers::pi / 6.0) -
+                               0.2 * std::cos(std::numbers::pi / 6.0));
+        for (int i = 0; i < 240; ++i) w.step(meta.dt);
+        // Путь вдоль плоскости: s(t) = s₀ − ½at².
+        const double ang = std::numbers::pi / 6.0;
+        const double s0 = 0.88 * 16.0 / std::cos(ang);
+        const double s = w.bodies()[0].pos.x * std::cos(ang) +
+                         w.bodies()[0].pos.y * std::sin(ang);
+        CHECK(s == doctest::Approx(s0 - 0.5 * a).epsilon(0.02));
+    }
+    // Покой: tg30° = 0.577 ≤ μ = 0.7 — брусок не сдвинулся.
+    {
+        scenes::InclineParams p;
+        p.mu = 0.7;
+        World w;
+        auto meta = scenes::buildIncline(w, p);
+        const Vec2 p0 = w.bodies()[0].pos;
+        for (int i = 0; i < 480; ++i) w.step(meta.dt);
+        CHECK(w.bodies()[0].pos.x == doctest::Approx(p0.x).epsilon(1e-9));
+        CHECK(w.bodies()[0].pos.y == doctest::Approx(p0.y).epsilon(1e-9));
+    }
+}
+
+TEST_CASE("Динамика: тело на теле — вместе при F ≤ μm₁g(m₁+m₂)/m₂") {
+    using namespace phys;
+    const double g = 9.81;
+    // Скольжение: F = 6 > 3.92.
+    {
+        scenes::StackParams p; // m1=1, m2=3, μ=0.3, F=6
+        World w;
+        auto meta = scenes::buildStack(w, p);
+        for (int i = 0; i < 120; ++i) w.step(meta.dt);
+        const double fMax = p.mu * p.m1 * g;
+        CHECK(w.bodies()[0].vel.x ==
+              doctest::Approx((p.F - fMax) / p.m1 * 0.5).epsilon(0.02));
+        CHECK(w.bodies()[1].vel.x ==
+              doctest::Approx(fMax / p.m2 * 0.5).epsilon(0.02));
+    }
+    // Вместе: F = 3 ≤ 3.92 — ускорения равны: a = F/(m₁+m₂).
+    {
+        scenes::StackParams p;
+        p.F = 3.0;
+        World w;
+        auto meta = scenes::buildStack(w, p);
+        for (int i = 0; i < 120; ++i) w.step(meta.dt);
+        const double a = 3.0 / (p.m1 + p.m2);
+        CHECK(w.bodies()[0].vel.x == doctest::Approx(a * 0.5).epsilon(0.02));
+        CHECK(w.bodies()[1].vel.x == doctest::Approx(a * 0.5).epsilon(0.02));
+    }
+}
+
+TEST_CASE("Динамика: блок и нить — a = (m₂g−μm₁g)/(m₁+m₂), T = m₂(g−a)") {
+    using namespace phys;
+    const double g = 9.81;
+    // Движение (μ = 0.1): нить нерастяжима — ускорения равны по модулю.
+    {
+        scenes::AtwoodParams p; // m1=2, m2=1, μ=0.1
+        World w;
+        auto meta = scenes::buildAtwood(w, p);
+        const double a = (p.m2 * g - p.mu * p.m1 * g) / (p.m1 + p.m2);
+        for (int i = 0; i < 120; ++i) w.step(meta.dt); // 0.5 с
+        CHECK(w.bodies()[0].pos.x ==
+              doctest::Approx(-4.6 + 0.5 * a * 0.25).epsilon(0.01));
+        // груз ПАДАЕТ: y = y₀ − ½at²
+        CHECK(w.bodies()[2].pos.y ==
+              doctest::Approx(5.0 - 2.3 - 0.5 * a * 0.25).epsilon(0.01));
+        // Ускорения равны по модулю (нить): |a_бруска| = |a_груза|.
+        const double ax0 = w.bodies()[0].vel.x / 0.5;
+        const double ay2 = -w.bodies()[2].vel.y / 0.5;
+        CHECK(ax0 == doctest::Approx(ay2).epsilon(0.02));
+    }
+    // Покой: m₂g = 9.81 ≤ μm₁g = 11.8 — система стоит.
+    {
+        scenes::AtwoodParams p;
+        p.mu = 0.6;
+        World w;
+        auto meta = scenes::buildAtwood(w, p);
+        const Vec2 p0 = w.bodies()[0].pos;
+        const double y20 = w.bodies()[2].pos.y;
+        for (int i = 0; i < 240; ++i) w.step(meta.dt);
+        CHECK(w.bodies()[0].pos.x == doctest::Approx(p0.x).epsilon(1e-9));
+        CHECK(w.bodies()[2].pos.y == doctest::Approx(y20).epsilon(1e-9));
+    }
+}
+
+TEST_CASE("Динамика: вес в лифте — P = m(g±a), невесомость при a = −g") {
+    using namespace phys;
+    const double g = 9.81;
+    // Хелп: прогон с шаг-хуком программы кабины.
+    auto runTo = [](scenes::SceneMeta& meta, World& w, int nSteps) {
+        for (int i = 0; i < nSteps; ++i) {
+            if (meta.stepHook) meta.stepHook(w, i * meta.dt);
+            w.step(meta.dt);
+        }
+    };
+    const auto stretch = [](const World& w) {
+        return (w.bodies()[1].pos.y - w.bodies()[0].pos.y) - 0.6;
+    };
+    // Разгон вверх (a = 3): в середине разгона весы показывают
+    // квазистатическое P = m(g+a): x = m(g+a)/k = 0.43 м.
+    {
+        scenes::ElevatorParams p; // m=2, a=3, k=60
+        World w;
+        auto meta = scenes::buildElevator(w, p);
+        runTo(meta, w, 430); // t = 1.79 с (разгон 0.5–2 с)
+        CHECK(stretch(w) == doctest::Approx(p.m * (g + p.a) / p.k).epsilon(0.05));
+    }
+    // Покой в конце программы: x = mg/k.
+    {
+        scenes::ElevatorParams p;
+        World w;
+        auto meta = scenes::buildElevator(w, p);
+        runTo(meta, w, 1900); // t ≈ 7.9 с (покой с 5.5 с)
+        CHECK(stretch(w) == doctest::Approx(p.m * g / p.k).epsilon(0.03));
+    }
+    // Невесомость: a = −g — свободное падение кабины, пружина
+    // недеформирована: x → 0, вес P = 0.
+    {
+        scenes::ElevatorParams p;
+        p.a = -9.81;
+        World w;
+        auto meta = scenes::buildElevator(w, p);
+        runTo(meta, w, 470); // t = 1.96 с (падение 0.5–2 с)
+        CHECK(std::abs(stretch(w)) < 0.04);
+    }
+}
+
+TEST_CASE("Динамика: тяготение — v у поверхности = √(2GM(1/R−1/r₀))") {
+    using namespace phys;
+    scenes::GravParams p; // g=10 (GM = gR² = 160), R=4, h=12
+    World w;
+    auto meta = scenes::buildGrav(w, p);
+    const double GM = p.g * 16.0, R = 4.0, r0 = R + p.h;
+    double t = 0.0;
+    while (!meta.stopWhen(w.bodies(), t) && t < meta.duration) {
+        if (meta.stepHook) meta.stepHook(w, t);
+        w.step(meta.dt);
+        t += meta.dt;
+    }
+    // Стоп — при касании: центр тела на расстоянии R + 0.55.
+    const double vExp = std::sqrt(2.0 * GM * (1.0 / (R + 0.55) - 1.0 / r0));
+    CHECK(w.bodies()[0].vel.len() == doctest::Approx(vExp).epsilon(0.02));
+}
+
+TEST_CASE("Динамика: спутник — круговая v = √(GM/r), период Кеплера") {
+    using namespace phys;
+    scenes::OrbitParams p; // hR=0.5, vf=1 → круговая
+    World w;
+    auto meta = scenes::buildOrbit(w, p);
+    const double R = 6.0, GM = 200.0, r = R * (1.0 + p.hR);
+    // Период по Кеплеру: T = 2π√(r³/GM) — длительность авто = 1.15·T.
+    const double T = 2.0 * std::numbers::pi * std::sqrt(r * r * r / GM);
+    CHECK(meta.duration == doctest::Approx(1.15 * T).epsilon(1e-9));
+    // Круговая: радиус стабилен, скорость = √(GM/r), g = GM/r².
+    double rDev = 0.0;
+    for (double t = 0.0; t < T; t += meta.dt) {
+        rDev = std::max(rDev, std::abs((w.bodies()[0].pos - w.bodies()[1].pos).len() - r));
+        w.step(meta.dt);
+    }
+    CHECK(rDev < 1e-3);
+    CHECK(w.bodies()[0].vel.len() == doctest::Approx(std::sqrt(GM / r)).epsilon(1e-6));
+}
+
+TEST_CASE("Динамика: поворот — v_max = √(μgR), занос при превышении") {
+    using namespace phys;
+    // Держит: v = 8 < √(0.8·9.81·10) = 8.86.
+    {
+        scenes::CarTurnParams p; // R=10, v=8, μ=0.8
+        World w;
+        auto meta = scenes::buildCarTurn(w, p);
+        double rDev = 0.0;
+        for (double t = 0.0; t < meta.duration; t += meta.dt) {
+            rDev = std::max(rDev, std::abs(w.bodies()[0].pos.len() - p.R));
+            w.step(meta.dt);
+        }
+        CHECK(rDev < 5e-3);                          // круг держится
+        CHECK(w.bodies()[0].vel.len() == doctest::Approx(p.v).epsilon(1e-6));
+    }
+    // Занос: v = 12 > v_max — машину сносит наружу.
+    {
+        scenes::CarTurnParams p;
+        p.v = 12.0;
+        World w;
+        auto meta = scenes::buildCarTurn(w, p);
+        for (double t = 0.0; t < 2.0; t += meta.dt) w.step(meta.dt);
+        CHECK(w.bodies()[0].pos.len() > p.R + 0.5); // снесло с окружности
+    }
+}
+
+TEST_CASE("Динамика: вертикальная окружность — нить vs стержень") {
+    using namespace phys;
+    const double g = 9.81;
+    // Полный оборот на нити: v₀ = 12 ≥ √(5gR) = 11.1 — радиус стабилен,
+    // наверху v² = v₀² − 4gR.
+    {
+        scenes::VertCircleParams p; // R=2.5, v0=12, нить
+        World w;
+        auto meta = scenes::buildVertCircle(w, p);
+        double rDev = 0.0, vTop = -1.0;
+        for (double t = 0.0; t < meta.duration; t += meta.dt) {
+            const Body& b = w.bodies()[0];
+            rDev = std::max(rDev, std::abs(b.pos.len() - p.R));
+            if (b.pos.y > p.R - 0.05 && vTop < 0.0)
+                vTop = b.vel.len();
+            w.step(meta.dt);
+        }
+        CHECK(rDev < 5e-3);
+        CHECK(vTop == doctest::Approx(std::sqrt(p.v0 * p.v0 - 4.0 * g * p.R))
+                                 .epsilon(0.02));
+    }
+    // Скорости между нитью и стержнем: v₀ = 10.5 < √(5gR) — нить провиснет
+    // (радиус уйдёт внутрь), стержень дотянет до полного оборота.
+    {
+        scenes::VertCircleParams p;
+        p.v0 = 10.5;
+        World w;
+        auto meta = scenes::buildVertCircle(w, p);
+        double rMin = 1e9;
+        for (double t = 0.0; t < meta.duration; t += meta.dt) {
+            rMin = std::min(rMin, w.bodies()[0].pos.len());
+            w.step(meta.dt);
+        }
+        CHECK(rMin < p.R - 0.1); // провисание: тело ушло внутрь кольца
+    }
+    {
+        scenes::VertCircleParams p;
+        p.v0 = 10.5;
+        p.link = 1; // стержень
+        World w;
+        auto meta = scenes::buildVertCircle(w, p);
+        double rDev = 0.0;
+        for (double t = 0.0; t < meta.duration; t += meta.dt) {
+            rDev = std::max(rDev, std::abs(w.bodies()[0].pos.len() - p.R));
+            w.step(meta.dt);
+        }
+        CHECK(rDev < 5e-3); // стержень держит окружность
+    }
+}

@@ -100,6 +100,8 @@ serve: $(CLI)
 # двойным кликом, работает офлайн, физика — та же, что в demo/MP4.
 SCN_FILES = $(addprefix $(OUT)/rt/,$(addsuffix .json,$(SCENES)))
 SCENES = uniform avg_speed accel decel uturn free_fall horiz_throw \
+	net_force third_law hooke friction incline stack atwood elevator \
+	gravitation orbit car_turn vert_circle \
          angled_throw river_crossing circular stars oscillator ballistics
 
 viewer: $(CLI)

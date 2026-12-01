@@ -21,6 +21,30 @@ struct BodyMeta {
     std::string color;    // hex: ядро тела
     std::string halo;     // hex: ореол свечения
     std::string trail;    // hex: след траектории
+    // Узел цепочки пружин (последовательное соединение): маленькая точка
+    // вместо полноразмерного маркера тела.
+    bool isJoint = false;
+    // Форма тела (динамика): "" — точка-маркер; "block" — брусок
+    // (физический размер: длина 2·radius, высота radius); "pulley" —
+    // шкив блока (обод + ось, нить входит по касательной к ободу);
+    // "cabin" — кабина лифта (короб, pos — потолок, трос вверх).
+    std::string shape;
+    // Поворот бруска (°): брусок на наклонной плоскости лежит вдоль неё
+    // (физика держит его параллельно плоскости — поворот постоянный).
+    double rotDeg = 0.0;
+};
+
+// Стрелка силы у тела (динамика): подпись и цвет фиксированы на всю сцену,
+// величина и направление — на каждый записанный кадр (forceValues ниже).
+struct ForceVec {
+    int body = 0;
+    std::string label;    // подпись: "F", "mg", "N", "T", "F_тр"
+    std::string color;    // hex
+    // Якорь стрелки: смещение от ЦЕНТРА тела (в метрах). По умолчанию —
+    // центр; давление и реакции удобнее рисовать из МЕСТА КОНТАКТА:
+    // P₁ — на верху тележки (брусок давит сверху), N₂ — у пола.
+    double ax = 0.0;
+    double ay = 0.0;
 };
 
 // Поле формы параметра: подпись, единицы, диапазон и шаг. value —
@@ -77,7 +101,49 @@ struct SceneMeta {
     double circleRadius = 0.0; // 0 — UI возьмёт из кадра 0
     std::vector<BodyMeta> bodies;
     std::vector<std::pair<int, int>> springs; // зигзаг-пружины (индексы тел)
+    // Нити (нерастяжимые связи): прямые линии между телами (нить, стержень,
+    // трос через блок). В отличие от пружин — не деформируются на рисунке.
+    std::vector<std::pair<int, int>> ropes;
+    // Наклонная плоскость (inclineDeg > 0): линия под углом к горизонту от
+    // точки (0,0) вверх + штриховка; земля y = 0. inclineLen — длина
+    // линии по горизонтали.
+    double inclineDeg = 0.0;
+    double inclineLen = 0.0;
+    // Стол (tableH > 0): линия столешницы на высоте tableH слева от x = 0
+    // (на краю — блок/ось) + земля y = 0.
+    double tableH = 0.0;
     std::vector<ParamField> fields; // редактируемые параметры (форма UI)
+    // Каталог стрелок сил сцены (динамика): подписи и цвета фиксированы,
+    // значения — на каждый записанный кадр (Н, в осях мира).
+    std::vector<ForceVec> forceVecs;
+    // Параллелограмм сил (равнодействующая): пунктирные стороны строятся
+    // по первым двум векторам каталога, третий — диагональ из тела.
+    bool forceParallelogram = false;
+    // Оси координат x/y у левого-нижнего угла видимой области —
+    // ориентация движения (динамика, кроме «круговых» сцен).
+    bool axes = false;
+    // Промежуток пути s: размерная линия вдоль пути тела от старта до
+    // конца (как S/L в кинематике). Индексы тел; -1 — не показывать.
+    int pathDimBody = -1;
+    int pathDimBody2 = -1;
+    // Размерные линии s — ГОРИЗОНТАЛЬНО и ниже всей сцены (под плоскостью),
+    // не вдоль пути (стек: парабола бруска пересекала сцену).
+    bool pathDimBelow = false;
+    // Имя второй размерной линии (по умолчанию «s₂»; у блока груз идёт
+    // ВНИЗ — его путь обозначают h).
+    std::string pathDimName2;
+    // Направления осей в мире, °: по умолчанию x — вправо, y — вверх.
+    // Наклонная плоскость: x — ВДОЛЬ плоскости, по ходу движения
+    // (вниз, влево), y — перпендикулярно плоскости (от поверхности).
+    double axesXDeg = 0.0;
+    double axesYDeg = 90.0;
+    // Цвет стрелки и подписи скорости (пустой — обычный зелёный).
+    std::string velColor;
+    std::function<std::vector<Vec2>(const std::vector<Body>&, double t)>
+        forceValues;
+    // Программные тела (лифт): вызывается прогоном перед каждым шагом —
+    // сцена двигает кабину по расписанию, меняя pos/vel статичного тела.
+    std::function<void(World&, double t)> stepHook;
     // Полная энергия системы в текущем состоянии (та же формула, что в CSV).
     std::function<double(const std::vector<Body>&)> totalEnergy;
     // Условие досрочной остановки (баллистика: тело ниже земли).
@@ -94,6 +160,7 @@ struct SectionInfo {
 inline std::vector<SectionInfo> sections() {
     return {
         {"kinematics", "Кинематика"},
+        {"dynamics", "Динамика"},
         {"mechanics", "Механика"},
     };
 }
@@ -185,6 +252,130 @@ struct CircularParams {
     double turns = 1.6;          // сколько оборотов показать
 };
 
+// == Раздел «Динамика» (силы, законы Ньютона — по конспекту «Динамика») ==
+
+// Равнодействующая двух сил под углами: F = √(Fx² + Fy²), a = F/m.
+// Тело на гладкой плоскости; силы постоянны, тело разгоняется по линии
+// равнодействующей.
+struct NetForceParams {
+    double m = 2.0;          // кг
+    double F1 = 10.0;        // модуль силы 1, Н
+    double a1Deg = 0.0;      // угол силы 1 к горизонту, °
+    double F2 = 8.0;         // модуль силы 2, Н
+    double a2Deg = 60.0;     // угол силы 2 к горизонту, °
+    double duration = 0.0;   // с; 0 = авто (до выезда за 20 м)
+};
+
+// Третий закон Ньютона: пара равных противоположных сил при взаимодействии
+// двух тележек; ускорения a = F/m разные при разных массах.
+struct ThirdLawParams {
+    double m1 = 2.0;         // кг — левая тележка
+    double m2 = 4.0;         // кг — правая тележка
+    double F = 6.0;          // Н — сила взаимодействия
+    double tPush = 1.0;      // с — длительность взаимодействия
+    double duration = 0.0;   // с; 0 = авто
+};
+
+// Сила упругости (закон Гука): груз на пружинах. conn: 0 — параллельное
+// соединение (k = k₁ + k₂), 1 — последовательное (1/k = 1/k₁ + 1/k₂).
+// Растяжение в равновесии x = mg/k_экв — сравнить соединения.
+struct HookeParams {
+    double m = 1.0;          // кг
+    double g = 9.81;         // м/с² — свободное падение (поле)
+    double k1 = 20.0;        // Н/м
+    double k2 = 30.0;        // Н/м
+    int conn = 0;            // 0 — параллельно, 1 — последовательно
+    double duration = 0.0;   // с; 0 = авто (несколько периодов)
+};
+
+// Трение покоя и скольжения: прилагаемая сила F постоянна и действует
+// под углом α к горизонту: Fx = F·cosα тянет, Fy = F·sinα приподнимает —
+// реакция опоры N = mg − F·sinα. Пока Fx ≤ μN брусок покоится (трение
+// покоя = Fx), после срыва — скольжение с F_тр = μN и a = (Fx − μN)/m.
+struct FrictionParams {
+    double m = 2.0;          // кг
+    double mu = 0.3;         // коэффициент трения
+    double F = 12.0;         // Н — прилагаемая сила (постоянная)
+    double angleDeg = 30.0;  // ° — угол силы к горизонту (вверх)
+    double g = 9.81;         // м/с²
+    double duration = 0.0;   // с; 0 = авто
+};
+
+// Наклонная плоскость (проекции сил): mg строго вниз, N перпендикулярно
+// плоскости, a = g(sinα − μ·cosα); при tgα ≤ μ брусок покоится.
+struct InclineParams {
+    double angleDeg = 30.0;  // угол плоскости к горизонту, °
+    double mu = 0.2;         // коэффициент трения
+    double m = 2.0;          // кг
+    double g = 9.81;         // м/с²
+};
+
+// Тело на теле: брусок на тележке. Трение между ними — пара сил
+// (III закон). Тяга на брусок: пока F ≤ μm₁g(m₁+m₂)/m₂ едут вместе,
+// иначе брусок проскальзывает ВПЕРЁД. Тяга на тележку: пока
+// F ≤ μg(m₁+m₂) едут вместе, иначе тележка вырывается, брусок отстаёт
+// и падает сзади.
+struct StackParams {
+    double m1 = 1.0;         // кг — брусок (сверху)
+    double m2 = 3.0;         // кг — тележка (снизу)
+    double mu = 0.3;         // трение между бруском и тележкой
+    double F = 6.0;          // Н — сила тяги
+    int forceOn = 0;         // 0 — тяга на брусок, 1 — на тележку
+    double g = 9.81;         // м/с²
+};
+
+// Связанные тела: брусок на столе, нить через блок, висящий груз.
+// a = (m₂g − μm₁g)/(m₁ + m₂), T = m₂(g − a) — нить невесома, блок идеален.
+struct AtwoodParams {
+    double m1 = 2.0;         // кг — брусок на столе
+    double m2 = 1.0;         // кг — висящий груз
+    double mu = 0.1;         // трение бруска о стол
+    double g = 9.81;         // м/с²
+};
+
+// Вес тела: груз на пружинных весах в лифте. Кабина едет по программе
+// (разгон → равномерно → торможение); вес P = k·x видно по пружине,
+// P = m(g ± a): перегрузка при разгоне вверх, невесомость при a = g вниз.
+struct ElevatorParams {
+    double m = 2.0;          // кг — груз
+    double a = 3.0;          // м/с² — ускорение лифта (±, > 0 — вверх)
+    double k = 60.0;         // Н/м — жёсткость весов
+    double g = 9.81;         // м/с²
+};
+
+// Закон всемирного тяготения: F = G·M·m/r², g = GM/R², g_h = gR²/(R+h)².
+// Тело падает на планету с высоты h — сила растёт по мере приближения.
+struct GravParams {
+    double g = 10.0;         // м/с² — ускорение у поверхности (GM = gR²)
+    double m = 1.0;          // кг — пробное тело
+    double h = 12.0;         // м — высота старта над поверхностью
+};
+
+// Спутники: v = √(GM/r) — круговая скорость (h = 0 — первая космическая
+// v₁ = √(gR)); vf < 1 — эллипс с падением к поверхности, vf > 1 —
+// вытянутый эллипс. Период — III закон Кеплера: T = 2π√(r³/GM).
+struct OrbitParams {
+    double hR = 0.5;         // высота старта в радиусах планеты
+    double vf = 1.0;         // множитель к круговой скорости
+};
+
+// Поворот машины: трение покоя шин — центростремительная сила,
+// mv²/R ≤ μmg; v_max = √(μgR). При превышении — занос наружу.
+struct CarTurnParams {
+    double R = 10.0;         // м — радиус поворота
+    double v = 8.0;          // м/с — скорость
+    double mu = 0.8;         // трение шин о дорогу
+};
+
+// Вертикальная окружность: тело на нити (только растяжение, при малой
+// скорости провисает и падает) или на стержне (подпирает). Полный оборот
+// на нити: v_низ ≥ √(5gR); на стержне: v_низ ≥ √(4gR).
+struct VertCircleParams {
+    double R = 2.5;          // м — радиус окружности
+    double v0 = 12.0;        // м/с — скорость в нижней точке
+    int link = 0;            // 0 — нить, 1 — стержень
+};
+
 // == Раздел «Механика» (демо движка) ==
 
 // Двойная звезда: vFactor — множитель к круговой скорости (1 = круговая
@@ -228,6 +419,18 @@ HorizThrowParams makeHorizThrowParams(const std::map<std::string, double>& in);
 AngledThrowParams makeAngledThrowParams(const std::map<std::string, double>& in);
 RiverCrossingParams makeRiverCrossingParams(const std::map<std::string, double>& in);
 CircularParams makeCircularParams(const std::map<std::string, double>& in);
+NetForceParams makeNetForceParams(const std::map<std::string, double>& in);
+ThirdLawParams makeThirdLawParams(const std::map<std::string, double>& in);
+HookeParams makeHookeParams(const std::map<std::string, double>& in);
+FrictionParams makeFrictionParams(const std::map<std::string, double>& in);
+InclineParams makeInclineParams(const std::map<std::string, double>& in);
+StackParams makeStackParams(const std::map<std::string, double>& in);
+AtwoodParams makeAtwoodParams(const std::map<std::string, double>& in);
+ElevatorParams makeElevatorParams(const std::map<std::string, double>& in);
+GravParams makeGravParams(const std::map<std::string, double>& in);
+OrbitParams makeOrbitParams(const std::map<std::string, double>& in);
+CarTurnParams makeCarTurnParams(const std::map<std::string, double>& in);
+VertCircleParams makeVertCircleParams(const std::map<std::string, double>& in);
 StarsParams makeStarsParams(const std::map<std::string, double>& in);
 OscParams makeOscParams(const std::map<std::string, double>& in);
 BalParams makeBalParams(const std::map<std::string, double>& in);
@@ -244,6 +447,18 @@ SceneMeta buildHorizThrow(World& w, const HorizThrowParams& p = {});
 SceneMeta buildAngledThrow(World& w, const AngledThrowParams& p = {});
 SceneMeta buildRiverCrossing(World& w, const RiverCrossingParams& p = {});
 SceneMeta buildCircular(World& w, const CircularParams& p = {});
+SceneMeta buildNetForce(World& w, const NetForceParams& p = {});
+SceneMeta buildThirdLaw(World& w, const ThirdLawParams& p = {});
+SceneMeta buildHooke(World& w, const HookeParams& p = {});
+SceneMeta buildFriction(World& w, const FrictionParams& p = {});
+SceneMeta buildIncline(World& w, const InclineParams& p = {});
+SceneMeta buildStack(World& w, const StackParams& p = {});
+SceneMeta buildAtwood(World& w, const AtwoodParams& p = {});
+SceneMeta buildElevator(World& w, const ElevatorParams& p = {});
+SceneMeta buildGrav(World& w, const GravParams& p = {});
+SceneMeta buildOrbit(World& w, const OrbitParams& p = {});
+SceneMeta buildCarTurn(World& w, const CarTurnParams& p = {});
+SceneMeta buildVertCircle(World& w, const VertCircleParams& p = {});
 SceneMeta buildBinaryStars(World& w, const StarsParams& p = {});
 SceneMeta buildOscillator(World& w, const OscParams& p = {});
 SceneMeta buildBallistics(World& w, const BalParams& p = {});
@@ -259,6 +474,10 @@ inline std::vector<std::string> sceneIds() {
         // Кинематика
         "uniform", "avg_speed", "accel", "decel", "uturn", "free_fall",
         "horiz_throw", "angled_throw", "river_crossing", "circular",
+        // Динамика
+        "net_force", "third_law", "hooke", "friction", "incline", "stack",
+        "atwood", "elevator", "gravitation", "orbit", "car_turn",
+        "vert_circle",
         // Механика
         "stars", "oscillator", "ballistics",
     };

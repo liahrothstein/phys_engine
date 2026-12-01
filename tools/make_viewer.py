@@ -30,8 +30,18 @@ def pack_scene(data: dict) -> dict:
     energies = [f[2] for f in frames]
 
     # Позиции/скорости: [frame][body][4] → плоский массив.
-    # Смещение статичных тел пишем один раз (якорь не двигается).
+    # «Ленивая статика»: пишем смещение тела один раз, только если оно
+    # ДЕЙСТВИТЕЛЬНО не двигается за прогон (кабина лифта — статичное
+    # тело, но едет по программе — её пишем в каждом кадре).
     static = [bool(b.get("isStatic")) for b in data["bodies"]]
+    for bi in range(nb):
+        if not static[bi]:
+            continue
+        x0, y0 = frames[0][1][bi][0], frames[0][1][bi][1]
+        for fr in frames:
+            if abs(fr[1][bi][0] - x0) > 1e-9 or abs(fr[1][bi][1] - y0) > 1e-9:
+                static[bi] = False
+                break
     flat = [0.0] * (n * nb * 4)
     for fi, fr in enumerate(frames):
         for bi, body in enumerate(fr[1]):
@@ -39,6 +49,19 @@ def pack_scene(data: dict) -> dict:
                 continue  # координаты якоря уже в кадре 0
             off = (fi * nb + bi) * 4
             flat[off:off + 4] = body
+
+    # Векторы сил (динамика): fr[3] = [[dx,dy],...] → плоский буфер
+    # [frame][vec][2] по каталогу forceVecs.
+    force_vecs = data.get("forceVecs", [])
+    nf = len(force_vecs)
+    forces = [0.0] * (n * nf * 2)
+    if nf:
+        for fi, fr in enumerate(frames):
+            vals = fr[3] if len(fr) > 3 else []
+            for vi in range(nf):
+                off = (fi * nf + vi) * 2
+                if vi < len(vals):
+                    forces[off:off + 2] = vals[vi]
 
     def b64(arr):
         return base64.b64encode(struct.pack(f"<{len(arr)}f", *arr)).decode()
@@ -74,6 +97,22 @@ def pack_scene(data: dict) -> dict:
         "circleCenter": data.get("circleCenter", None),
         "circleRadius": data.get("circleRadius", 0),
         "springs": data.get("springs", []),
+        "ropes": data.get("ropes", []),
+        "inclineDeg": data.get("inclineDeg", 0),
+        "inclineLen": data.get("inclineLen", 0),
+        "tableH": data.get("tableH", 0),
+        "forceParallelogram": bool(data.get("forceParallelogram", False)),
+        "axes": bool(data.get("axes", False)),
+        "pathDimBelow": bool(data.get("pathDimBelow", False)),
+        "pathDimName2": data.get("pathDimName2", ""),
+        "axesXDeg": float(data.get("axesXDeg", 0.0) or 0.0),
+        "axesYDeg": float(data.get("axesYDeg", 90.0)),
+        "velColor": data.get("velColor", ""),
+        # ВАЖНО: без «or -1» — нулевой индекс тела (первое тело!) —
+        # falsy в Python и терялся: s у трения/наклонной/блока пропадала
+        "pathDimBody": int(data.get("pathDimBody", -1)),
+        "pathDimBody2": int(data.get("pathDimBody2", -1)),
+        "forceVecs": force_vecs,
         "bodies": data["bodies"],
         **river,
         "nFrames": n,
@@ -82,6 +121,7 @@ def pack_scene(data: dict) -> dict:
         "coords": b64(flat),
         "staticMask": static,
         "E0": data["E0"],
+        **({"forces": b64(forces)} if nf else {}),
     }
 
 
@@ -100,8 +140,10 @@ function decodeF32(b64) {
 function makeScene(raw) {
   const times = decodeF32(raw.times), energies = decodeF32(raw.energies);
   const coords = decodeF32(raw.coords);
-  const nb = raw.bodies.length, n = raw.nFrames;
+  const forcesArr = raw.forces ? decodeF32(raw.forces) : null;
+  const nb = raw.bodies.length, n = raw.nFrames, nf = (raw.forceVecs || []).length;
   // Разворачиваем кадры: [[x,y,vx,vy]×nb]×n (статичные копируем из кадра 0).
+  // Силы — 4-й элемент кадра: [[dx,dy]×nf] (динамика).
   const frames = [];
   for (let fi = 0; fi < n; fi++) {
     const bodies = [];
@@ -110,7 +152,16 @@ function makeScene(raw) {
       const off = (src * nb + bi) * 4;
       bodies.push([coords[off], coords[off+1], coords[off+2], coords[off+3]]);
     }
-    frames.push([times[fi], bodies, energies[fi]]);
+    const frame = [times[fi], bodies, energies[fi]];
+    if (nf) {
+      const fvals = [];
+      for (let vi = 0; vi < nf; vi++) {
+        const off = (fi * nf + vi) * 2;
+        fvals.push([forcesArr[off], forcesArr[off + 1]]);
+      }
+      frame.push(fvals);
+    }
+    frames.push(frame);
   }
   return {
     id: raw.id, title: raw.title, section: raw.section, subtitle: raw.subtitle,
@@ -124,7 +175,20 @@ function makeScene(raw) {
     circleCenter: raw.circleCenter || null, circleRadius: raw.circleRadius || 0,
     riverBoatVel: raw.riverBoatVel || null,
     riverCurrentVel: raw.riverCurrentVel || null,
-    springs: raw.springs || [], bodies: raw.bodies, frames, E0: raw.E0,
+    springs: raw.springs || [], ropes: raw.ropes || [],
+    inclineDeg: raw.inclineDeg || 0, inclineLen: raw.inclineLen || 0,
+    tableH: raw.tableH || 0,
+    forceParallelogram: !!raw.forceParallelogram,
+    axes: !!raw.axes,
+    pathDimBelow: !!raw.pathDimBelow,
+    pathDimName2: raw.pathDimName2 || "",
+    axesXDeg: raw.axesXDeg === undefined ? 0 : raw.axesXDeg,
+    axesYDeg: raw.axesYDeg === undefined ? 90 : raw.axesYDeg,
+    velColor: raw.velColor || "",
+    pathDimBody: raw.pathDimBody === undefined ? -1 : raw.pathDimBody,
+    pathDimBody2: raw.pathDimBody2 === undefined ? -1 : raw.pathDimBody2,
+    forceVecs: raw.forceVecs || [],
+    bodies: raw.bodies, frames, E0: raw.E0,
   };
 }
 window.PHYS_SCENES = {};

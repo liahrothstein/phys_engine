@@ -74,7 +74,7 @@ SceneMeta buildUniform(World& w, const UniformParams& p) {
     meta.sampleEvery = 4;
     meta.showVelocity = true;
     meta.bodies = {
-        {"тело", 1000.0, 0.9, false, "#7ce38b", "#28a745", "#2e6b3a"},
+        {"тело", 1000.0, 0.9, false, "#7ce38b", "#28a745", "#2e6b3a", false, "", 0.0},
     };
     meta.fields = {
         {"v0", "скорость", "м/с", -40.0, 40.0, 0.5, p.v0},
@@ -184,7 +184,7 @@ SceneMeta buildAvgSpeed(World& w, const AvgSpeedParams& p) {
     // Граница участков на конце 1-го: видно, где v₁ сменяется паузой и v₂
     meta.markers = { {s1, "граница участков (x = S₁ = v₁t₁)"} };
     meta.bodies = {
-        {"тело", 1000.0, 0.9, false, "#ffb347", "#ff7b00", "#8c5a1e"},
+        {"тело", 1000.0, 0.9, false, "#ffb347", "#ff7b00", "#8c5a1e", false, "", 0.0},
     };
     meta.fields = {
         {"v1", "скорость на 1-м участке", "м/с", 1.0, 40.0, 0.5, p.v1},
@@ -277,7 +277,7 @@ SceneMeta buildAccel(World& w, const AccelParams& p) {
     meta.showVelocity = true;
     meta.showAccel = true;
     meta.bodies = {
-        {"тело", 1000.0, 0.9, false, "#8cc8ff", "#3c78ff", "#32508c"},
+        {"тело", 1000.0, 0.9, false, "#8cc8ff", "#3c78ff", "#32508c", false, "", 0.0},
     };
     meta.fields = {
         {"v0", "начальная скорость", "м/с", -40.0, 40.0, 0.5, p.v0},
@@ -388,7 +388,7 @@ SceneMeta buildDecel(World& w, const DecelParams& p) {
     // маркер: точка остановки
     meta.markers = { {sStop, "остановка: S = v₀²/(2a)"} };
     meta.bodies = {
-        {"тело", 1000.0, 0.9, false, "#8cc8ff", "#3c78ff", "#32508c"},
+        {"тело", 1000.0, 0.9, false, "#8cc8ff", "#3c78ff", "#32508c", false, "", 0.0},
     };
     meta.fields = {
         {"v0", "начальная скорость", "м/с", 1.0, 60.0, 0.5, p.v0},
@@ -482,7 +482,7 @@ SceneMeta buildUTurn(World& w, const UTurnParams& p) {
     meta.markers = { {xTurn, "точка разворота: x_max = v₀²/(2a)"},
                       {0.0, "старт / возврат"} };
     meta.bodies = {
-        {"тело", 1000.0, 0.9, false, "#c9a1ff", "#8a4fff", "#4a2d8c"},
+        {"тело", 1000.0, 0.9, false, "#c9a1ff", "#8a4fff", "#4a2d8c", false, "", 0.0},
     };
     meta.fields = {
         {"v0", "начальная скорость", "м/с", 1.0, 60.0, 0.5, p.v0},
@@ -569,7 +569,7 @@ SceneMeta buildFreeFall(World& w, const FreeFallParams& p) {
     meta.showAccel = true;
     meta.accelSymbol = "g"; // ускорение свободного падения, не "a"
     meta.bodies = {
-        {"тело", 1.0, 0.3, false, "#ffb347", "#ff7b00", "#8c5a1e"},
+        {"тело", 1.0, 0.3, false, "#ffb347", "#ff7b00", "#8c5a1e", false, "", 0.0},
     };
     meta.fields = {
         // высота от 0: классика — тело бросают С ЗЕМЛИ (h = 0, v₀ > 0),
@@ -661,7 +661,7 @@ SceneMeta buildHorizThrow(World& w, const HorizThrowParams& p) {
     meta.showAccel = true;
     meta.accelSymbol = "g"; // ускорение свободного падения, не "a"
     meta.bodies = {
-        {"снаряд", 0.2, 0.15, false, "#ffb347", "#ff7b00", "#8c5a1e"},
+        {"снаряд", 0.2, 0.15, false, "#ffb347", "#ff7b00", "#8c5a1e", false, "", 0.0},
     };
     meta.fields = {
         {"v0", "горизонтальная скорость", "м/с", 1.0, 60.0, 0.5, p.v0},
@@ -750,7 +750,7 @@ SceneMeta buildAngledThrow(World& w, const AngledThrowParams& p) {
     meta.launchAngleDeg = p.angleDeg;
     meta.accelSymbol = "g"; // ускорение свободного падения, не "a"
     meta.bodies = {
-        {"снаряд", 0.2, 0.15, false, "#ffb347", "#ff7b00", "#8c5a1e"},
+        {"снаряд", 0.2, 0.15, false, "#ffb347", "#ff7b00", "#8c5a1e", false, "", 0.0},
     };
     meta.fields = {
         {"v0", "начальная скорость", "м/с", 1.0, 80.0, 0.5, p.v0},
@@ -841,7 +841,7 @@ SceneMeta buildRiverCrossing(World& w, const RiverCrossingParams& p) {
     // Векторы не рисуем по одному: UI строит разложение v_отн + v_теч
     // = v_абс с параллелограммом (см. drawRiverVectors).
     meta.bodies = {
-        {"лодка", 200.0, 1.2, false, "#7ce38b", "#28a745", "#2e6b3a"},
+        {"лодка", 200.0, 1.2, false, "#7ce38b", "#28a745", "#2e6b3a", false, "", 0.0},
     };
     meta.fields = {
         {"boatSpeed", "скорость лодки (отн. воды)", "м/с", 0.5, 15.0, 0.1, p.boatSpeed},
@@ -943,7 +943,7 @@ SceneMeta buildCircular(World& w, const CircularParams& p) {
     meta.showVelocity = true;
     meta.showAccel = true;
     meta.bodies = {
-        {"тело", 1.0, 0.4, false, "#8cc8ff", "#3c78ff", "#32508c"},
+        {"тело", 1.0, 0.4, false, "#8cc8ff", "#3c78ff", "#32508c", false, "", 0.0},
     };
     meta.fields = {
         {"radius", "радиус окружности", "м", 1.0, 30.0, 0.5, p.radius},
@@ -1041,8 +1041,8 @@ SceneMeta buildBinaryStars(World& w, const StarsParams& p) {
     meta.duration = p.duration > 0.0 ? p.duration : 1.15 * T;
     meta.sampleEvery = 4;
     meta.bodies = {
-        {"звезда A", p.m1, 0.28, false, "#ffd678", "#ff9628", "#7a5a28"},
-        {"звезда B", p.m2, 0.20, false, "#8cc8ff", "#3c78ff", "#32508c"},
+        {"звезда A", p.m1, 0.28, false, "#ffd678", "#ff9628", "#7a5a28", false, "", 0.0},
+        {"звезда B", p.m2, 0.20, false, "#8cc8ff", "#3c78ff", "#32508c", false, "", 0.0},
     };
     meta.fields = {
         {"m1", "масса звезды A", "усл. ед.", 0.5, 10, 0.1, p.m1},
@@ -1140,8 +1140,8 @@ SceneMeta buildOscillator(World& w, const OscParams& p) {
     meta.sampleEvery = 4;
     meta.springs = {{0, 1}};
     meta.bodies = {
-        {"груз", p.mass, 0.12, false, "#7ce38b", "#28a745", "#2e6b3a"},
-        {"якорь", 0.0, 0.07, true, "#9aa4b8", "#4a5568", "#9aa4b8"},
+        {"груз", p.mass, 0.12, false, "#7ce38b", "#28a745", "#2e6b3a", false, "", 0.0},
+        {"якорь", 0.0, 0.07, true, "#9aa4b8", "#4a5568", "#9aa4b8", false, "", 0.0},
     };
     meta.fields = {
         {"mass", "масса груза", "кг", 0.1, 10, 0.1, p.mass},
@@ -1225,7 +1225,7 @@ SceneMeta buildBallistics(World& w, const BalParams& p) {
     meta.sampleEvery = 4;
     meta.overlay = Overlay::Ground;
     meta.bodies = {
-        {"мяч", p.mass, 0.0366, false, "#ffb347", "#ff7b00", "#8c5a1e"},
+        {"мяч", p.mass, 0.0366, false, "#ffb347", "#ff7b00", "#8c5a1e", false, "", 0.0},
     };
     meta.fields = {
         {"mass", "масса снаряда", "кг", 0.01, 5.0, 0.01, p.mass},
@@ -1289,6 +1289,30 @@ bool buildScene(const std::string& id, const std::map<std::string, double>& para
         meta = buildRiverCrossing(world, makeRiverCrossingParams(params));
     } else if (id == "circular") {
         meta = buildCircular(world, makeCircularParams(params));
+    } else if (id == "net_force") {
+        meta = buildNetForce(world, makeNetForceParams(params));
+    } else if (id == "third_law") {
+        meta = buildThirdLaw(world, makeThirdLawParams(params));
+    } else if (id == "hooke") {
+        meta = buildHooke(world, makeHookeParams(params));
+    } else if (id == "friction") {
+        meta = buildFriction(world, makeFrictionParams(params));
+    } else if (id == "incline") {
+        meta = buildIncline(world, makeInclineParams(params));
+    } else if (id == "stack") {
+        meta = buildStack(world, makeStackParams(params));
+    } else if (id == "atwood") {
+        meta = buildAtwood(world, makeAtwoodParams(params));
+    } else if (id == "elevator") {
+        meta = buildElevator(world, makeElevatorParams(params));
+    } else if (id == "gravitation") {
+        meta = buildGrav(world, makeGravParams(params));
+    } else if (id == "orbit") {
+        meta = buildOrbit(world, makeOrbitParams(params));
+    } else if (id == "car_turn") {
+        meta = buildCarTurn(world, makeCarTurnParams(params));
+    } else if (id == "vert_circle") {
+        meta = buildVertCircle(world, makeVertCircleParams(params));
     } else if (id == "stars") {
         meta = buildBinaryStars(world, makeStarsParams(params));
     } else if (id == "oscillator") {

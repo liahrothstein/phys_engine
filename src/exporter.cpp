@@ -90,6 +90,28 @@ std::string exportSceneJson(const scenes::SceneMeta& meta, World& world,
     f += ",\n\"accelSymbol\": \"";
     f += esc(meta.accelSymbol);
     f += "\"";
+    if (!meta.velColor.empty()) {
+        f += ",\n\"velColor\": \"";
+        f += esc(meta.velColor);
+        f += "\"";
+    }
+    if (meta.pathDimBelow)
+        f += ",\n\"pathDimBelow\": true";
+    if (!meta.pathDimName2.empty()) {
+        f += ",\n\"pathDimName2\": \"";
+        f += esc(meta.pathDimName2);
+        f += "\"";
+    }
+    if (meta.axesXDeg != 0.0) {
+        f += ",\n\"axesXDeg\": ";
+        std::snprintf(buf, sizeof(buf), "%.10g", meta.axesXDeg);
+        f += buf;
+    }
+    if (meta.axesYDeg != 90.0) {
+        f += ",\n\"axesYDeg\": ";
+        std::snprintf(buf, sizeof(buf), "%.10g", meta.axesYDeg);
+        f += buf;
+    }
     f += ",\n\"launchV0\": ";
     std::snprintf(buf, sizeof(buf), "%.10g", meta.launchV0);
     f += buf;
@@ -119,15 +141,59 @@ std::string exportSceneJson(const scenes::SceneMeta& meta, World& world,
                       meta.springs[i].first, meta.springs[i].second);
         f += buf;
     }
+    f += "],\n\"ropes\": [";
+    for (size_t i = 0; i < meta.ropes.size(); ++i) {
+        std::snprintf(buf, sizeof(buf), "%s[%d,%d]", i ? "," : "",
+                      meta.ropes[i].first, meta.ropes[i].second);
+        f += buf;
+    }
+    f += "],\n\"inclineDeg\": ";
+    std::snprintf(buf, sizeof(buf), "%.10g", meta.inclineDeg);
+    f += buf;
+    f += ",\n\"inclineLen\": ";
+    std::snprintf(buf, sizeof(buf), "%.10g", meta.inclineLen);
+    f += buf;
+    f += ",\n\"tableH\": ";
+    std::snprintf(buf, sizeof(buf), "%.10g", meta.tableH);
+    f += buf;
+    f += ",\n\"forceParallelogram\": ";
+    f += meta.forceParallelogram ? "true" : "false";
+    f += ",\n\"axes\": ";
+    f += meta.axes ? "true" : "false";
+    f += ",\n\"pathDimBody\": " + std::to_string(meta.pathDimBody);
+    f += ",\n\"pathDimBody2\": " + std::to_string(meta.pathDimBody2);
+    f += ",\n\"forceVecs\": [";
+    for (size_t i = 0; i < meta.forceVecs.size(); ++i) {
+        std::string anchor;
+        if (meta.forceVecs[i].ax != 0.0 || meta.forceVecs[i].ay != 0.0) {
+            std::snprintf(buf, sizeof(buf),
+                          ", \"ax\": %.10g, \"ay\": %.10g",
+                          meta.forceVecs[i].ax, meta.forceVecs[i].ay);
+            anchor = buf;
+        }
+        std::snprintf(buf, sizeof(buf),
+                      "%s{\"body\": %d, \"label\": \"%s\", "
+                      "\"color\": \"%s\"%s}",
+                      i ? "," : "", meta.forceVecs[i].body,
+                      esc(meta.forceVecs[i].label).c_str(),
+                      esc(meta.forceVecs[i].color).c_str(),
+                      anchor.c_str());
+        f += buf;
+    }
     f += "],\n\"bodies\": [\n";
     for (size_t i = 0; i < meta.bodies.size(); ++i) {
         const auto& b = meta.bodies[i];
         std::snprintf(buf, sizeof(buf),
                       "  {\"label\": \"%s\", \"mass\": %.10g, \"radius\": %.10g, "
-                      "\"isStatic\": %s, \"color\": \"%s\", \"halo\": \"%s\", "
-                      "\"trail\": \"%s\"}%s\n",
+                      "\"isStatic\": %s, \"isJoint\": %s, "
+                      "\"shape\": \"%s\", \"rotDeg\": %.10g, "
+                      "\"color\": \"%s\", "
+                      "\"halo\": \"%s\", \"trail\": \"%s\"}%s\n",
                       esc(b.label).c_str(), b.mass, b.radius,
-                      b.isStatic ? "true" : "false", esc(b.color).c_str(),
+                      b.isStatic ? "true" : "false",
+                      b.isJoint ? "true" : "false",
+                      esc(b.shape).c_str(), b.rotDeg,
+                      esc(b.color).c_str(),
                       esc(b.halo).c_str(), esc(b.trail).c_str(),
                       i + 1 < meta.bodies.size() ? "," : "");
         f += buf;
@@ -179,6 +245,25 @@ std::string exportSceneJson(const scenes::SceneMeta& meta, World& world,
         const double E = meta.totalEnergy(world.bodies());
         driftMax = std::max(driftMax, std::abs(E - E0));
         pf(f, E);
+        // Величины стрелок сил каталога (динамика): порядок = meta.forceVecs.
+        if (!meta.forceVecs.empty()) {
+            f += ",";
+            std::vector<Vec2> vals;
+            if (meta.forceValues) vals = meta.forceValues(world.bodies(), tt);
+            f += "[";
+            for (size_t i = 0; i < meta.forceVecs.size(); ++i) {
+                if (i) f += ",";
+                f += "[";
+                if (i < vals.size()) {
+                    pf(f, vals[i].x); f += ",";
+                    pf(f, vals[i].y);
+                } else {
+                    f += "0,0";
+                }
+                f += "]";
+            }
+            f += "]";
+        }
         f += "]";
         ++frameIdx;
     };
@@ -192,6 +277,8 @@ std::string exportSceneJson(const scenes::SceneMeta& meta, World& world,
     // увеличить прореживание (меньше кадров для офлайн-плеера).
     const int every = std::max(opts.sampleEvery, meta.sampleEvery);
     for (; t <= meta.duration + 1e-9 && !stopped; t += meta.dt) {
+        // Программные тела сцены (лифт): сцена ведёт их по расписанию.
+        if (meta.stepHook) meta.stepHook(world, t);
         if (meta.stopWhen && meta.stopWhen(world.bodies(), t)) {
             writeFrame(t); // кадр приземления
             ++framesWritten;
