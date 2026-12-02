@@ -262,6 +262,24 @@ function viewOf(scene) {
       if (b[0] < minX) minX = b[0]; if (b[0] > maxX) maxX = b[0];
       if (b[1] < minY) minY = b[1]; if (b[1] > maxY) maxY = b[1];
     }
+  // Статика — балки и пластины: тело — только ОСЬ/полюс, а рисуются они
+  // дальше тел: расширяем рамку на размах балки/контура пластины.
+  (scene.bodies || []).forEach((bm, bi) => {
+    let r = 0;
+    if (bm.shape === "beam")
+      r = Math.max(bm.beamA || 0, bm.beamB || 0) + (bm.beamT || 0);
+    if (bm.shape === "plate" && bm.poly)
+      r = Math.max(...bm.poly.map(q => Math.hypot(q[0], q[1])));
+    if (r <= 0) return;
+    for (const fr of scene.frames) {
+      const b = fr[1][bi];
+      if (!b) continue;
+      if (b[0] - r < minX) minX = b[0] - r;
+      if (b[0] + r > maxX) maxX = b[0] + r;
+      if (b[1] - r < minY) minY = b[1] - r;
+      if (b[1] + r > maxY) maxY = b[1] + r;
+    }
+  });
   // Вырожденная ось (вертикальное падение) — расширяем от другой оси.
   if (maxX - minX < 1e-3) {
     const midX = (minX + maxX) / 2;
@@ -276,6 +294,17 @@ function viewOf(scene) {
   // Размерные s «под осью» (pathDimBelow, стек): два уровня ниже
   // пола — опускаем рамку, чтобы обе линии с подписями вошли в кадр
   if (scene.pathDimBelow) minY = Math.min(minY, 0.0) - 2.5;
+  // Статика — грузы на НИТЯХ под балкой: стрелки их весов m·g идут вниз
+  // от нижнего груза (~0.9 м) — опускаем рамку, иначе стрелки с
+  // подписями обрезаются нижним краем канвы.
+  if (scene.hangStrings && scene.hangStrings.length)
+    minY -= 1.6;
+  // Статика — рычажные сцены: направляющие знаков стоят НА ВЫСОТЕ оси
+  // (±3.2 м по горизонтали) — расширили рамку, чтобы стрелки со
+  // знаками не обрезались краем канвы.
+  if (scene.leverAxes) {
+    minX -= 2.0; maxX += 2.0;
+  }
   const pad = 0.12;
   let hw = (maxX - minX) / 2 * (1 + pad);
   let hh = (maxY - minY) / 2 * (1 + pad);
@@ -311,19 +340,22 @@ function scaleOf(view, w, h) {
 
 // ---------- Кадры: доступ с интерполяцией ----------
 function frameState(scene, idxFloat) {
-  // Возвращает {t, bodies:[[x,y,vx,vy]], E} — линейная интерполяция между
-  // соседними кадрами (кадры идут каждые 1/60 c — движение гладкое).
+  // Возвращает {t, bodies:[[x,y,vx,vy,rot?]], E, forces, moments} — линейная
+  // интерполяция между соседними кадрами. rot (°, по часовой — плюс) — 5-й
+  // элемент тела (статика: балки/пластины), moments — моменты каталога
+  // momentVecs (fr[4], Н·м, +=по часовой).
   const n = scene.frames.length;
   const i = clamp(Math.floor(idxFloat), 0, n - 1);
   const j = Math.min(i + 1, n - 1);
   const a = scene.frames[i], b = scene.frames[j];
   const t = clamp(idxFloat - i, 0, 1);
-  const bodies = a[1].map((body, k) => [
-    body[0] + (b[1][k][0] - body[0]) * t,
-    body[1] + (b[1][k][1] - body[1]) * t,
-    body[2] + (b[1][k][2] - body[2]) * t,
-    body[3] + (b[1][k][3] - body[3]) * t,
-  ]);
+  const lerp = (p, q) => p + (q - p) * t;
+  const bodies = a[1].map((body, k) => {
+    const out = [lerp(body[0], b[1][k][0]), lerp(body[1], b[1][k][1]),
+                 lerp(body[2], b[1][k][2]), lerp(body[3], b[1][k][3])];
+    if (body.length > 4) out.push(lerp(body[4], b[1][k][4]));
+    return out;
+  });
   // Векторы сил (динамика): fr[3] = [[dx,dy],...] по каталогу forceVecs.
   let forces = null;
   if (a[3] && b[3])
@@ -331,8 +363,12 @@ function frameState(scene, idxFloat) {
       f[0] + (b[3][k][0] - f[0]) * t,
       f[1] + (b[3][k][1] - f[1]) * t,
     ]);
-  return { t: a[0] + (b[0] - a[0]) * t, bodies, forces,
-           E: a[2] + (b[2] - a[2]) * t };
+  // Моменты (статика): fr[4] = [m1, m2, ...] по каталогу momentVecs.
+  let moments = null;
+  if (a[4] && b[4])
+    moments = a[4].map((m, k) => lerp(m, b[4][k]));
+  return { t: lerp(a[0], b[0]), bodies, forces, moments,
+           E: lerp(a[2], b[2]) };
 }
 
 // ---------- Отрисовка сцены ----------
@@ -650,6 +686,204 @@ function draw() {
 
   const st = frameState(scene, state.frame);
 
+  // ---------- Статика: «мебель» сцены (за телами) ----------
+  // Криволинейные дорожки (три вида равновесия): параболы + штриховка
+  // (яма — стенки вверх, горка — скат вниз) + подписи видов равновесия.
+  if (scene.tracks && scene.tracks.length) {
+    for (const tr of scene.tracks) {
+      const sign = tr.kind === 1 ? -1 : 1; // яма: +kx², горка: −kx²
+      const yAt = x => tr.kind === 2 ? tr.y0 : tr.y0 + sign * tr.k * x * x;
+      ctx.strokeStyle = "#5268a0";
+      ctx.lineWidth = 2.5 * devicePixelRatio;
+      ctx.beginPath();
+      const n = 48;
+      for (let k = 0; k <= n; k++) {
+        const x = tr.x0 + (tr.x1 - tr.x0) * k / n;
+        const p = project([x, yAt(x)], view, w, h);
+        if (k === 0) ctx.moveTo(p[0], p[1]); else ctx.lineTo(p[0], p[1]);
+      }
+      ctx.stroke();
+      // штриховка: перпендикулярно вниз от поверхности (у горки — внутрь)
+      ctx.strokeStyle = "rgba(82,104,160,0.55)";
+      ctx.lineWidth = 1.1 * devicePixelRatio;
+      ctx.beginPath();
+      for (let k = 1; k < n; k += 2) {
+        const x = tr.x0 + (tr.x1 - tr.x0) * k / n;
+        const dir = tr.kind === 1 ? -1 : 1; // куда «смотрит» поверхность
+        const p = project([x, yAt(x)], view, w, h);
+        const q = project([x, yAt(x) - dir * 0.7], view, w, h);
+        ctx.moveTo(p[0], p[1]); ctx.lineTo(q[0], q[1]);
+      }
+      ctx.stroke();
+      // подпись вида равновесия — НАД кривой у правой половины дорожки
+      // (всегда сверху: у горки «под кривой» — это тело горки). Подпись —
+      // в отложенную очередь: расставится ПОСЛЕ стрелок сил и обойдёт их
+      const lx = tr.x0 + (tr.x1 - tr.x0) * (tr.kind === 2 ? 0.14 : 0.55);
+      const pL = project([lx, yAt(lx) + (tr.kind === 2 ? 1.25 : 0.9)], view, w, h);
+      labelQueue.push([tr.label, "#8b96b3", pL[0], pL[1], 0, -1, 14,
+                       undefined, undefined]);
+    }
+  }
+  // Потолок (блоки): линия + штриховка вверх + стойки к осям шкивов
+  if (scene.ceilH > 0) {
+    const [, cy] = project([0, scene.ceilH], view, w, h);
+    ctx.strokeStyle = "#3a4a6e";
+    ctx.lineWidth = 2.5 * devicePixelRatio;
+    ctx.beginPath(); ctx.moveTo(0, cy); ctx.lineTo(w, cy); ctx.stroke();
+    ctx.strokeStyle = "rgba(58,74,110,0.5)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let x = 0; x < w; x += 14 * devicePixelRatio) {
+      ctx.moveTo(x, cy);
+      ctx.lineTo(x + 8 * devicePixelRatio, cy - 10 * devicePixelRatio);
+    }
+    ctx.stroke();
+    // стойки: вертикаль от потолка к центру каждого статичного шкива
+    scene.bodies.forEach((bm, bi) => {
+      if (bm.shape !== "pulley" || !bm.isStatic) return;
+      const p = project(st.bodies[bi], view, w, h);
+      ctx.strokeStyle = "rgba(154,164,184,0.9)";
+      ctx.lineWidth = 2.2 * devicePixelRatio;
+      ctx.beginPath();
+      ctx.moveTo(p[0], cy); ctx.lineTo(p[0], p[1]); ctx.stroke();
+      // ромбик крепления на потолке
+      ctx.fillStyle = "#9aa4b8";
+      ctx.beginPath();
+      ctx.moveTo(p[0], cy - 5 * devicePixelRatio);
+      ctx.lineTo(p[0] + 5 * devicePixelRatio, cy);
+      ctx.lineTo(p[0], cy + 5 * devicePixelRatio);
+      ctx.lineTo(p[0] - 5 * devicePixelRatio, cy);
+      ctx.closePath(); ctx.fill();
+    });
+  }
+  // Стойка-треугольник под осью балки/пластины (рычаг на опоре, штырь)
+  if (scene.pedestal) {
+    scene.bodies.forEach((bm, bi) => {
+      if (bm.shape !== "beam" && bm.shape !== "plate") return;
+      const p = project(st.bodies[bi], view, w, h);
+      const bh = 42 * devicePixelRatio, bw2 = 34 * devicePixelRatio;
+      ctx.fillStyle = "rgba(82,104,160,0.28)";
+      ctx.strokeStyle = "#5268a0";
+      ctx.lineWidth = 1.6 * devicePixelRatio;
+      ctx.beginPath();
+      ctx.moveTo(p[0], p[1]);
+      ctx.lineTo(p[0] - bw2, p[1] + bh);
+      ctx.lineTo(p[0] + bw2, p[1] + bh);
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(p[0] - bw2 - 8 * devicePixelRatio, p[1] + bh);
+      ctx.lineTo(p[0] + bw2 + 8 * devicePixelRatio, p[1] + bh);
+      ctx.stroke();
+    });
+  }
+  // Рычажные сцены: НАПРАВЛЯЮЩИЕ ЗНАКОВ СТОРОН у оси вращения O (вместо
+  // осей x/y) — НА ВЫСОТЕ ОСИ, по ГОРИЗОНТАЛИ по сторонам, ПОДАЛЬШЕ от
+  // системы: справа от оси стрелка ВНИЗ со знаком «+», слева — ВВЕРХ со
+  // знаком «−» (куда движется сторона при вращении по часовой; знак
+  // силы = сторона её приложения).
+  if (scene.leverAxes) {
+    const biAx = scene.bodies.findIndex(bm => bm.shape === "beam");
+    if (biAx >= 0 && st.bodies[biAx]) {
+      const wp = st.bodies[biAx]; // ось вращения (точка O)
+      const arr = (A, B) => {
+        ctx.strokeStyle = "rgba(198,211,240,0.95)";
+        ctx.fillStyle = "rgba(198,211,240,0.95)";
+        ctx.lineWidth = 2.6 * devicePixelRatio;
+        ctx.beginPath();
+        ctx.moveTo(A[0], A[1]); ctx.lineTo(B[0], B[1]); ctx.stroke();
+        const ang = Math.atan2(B[1] - A[1], B[0] - A[0]);
+        const hs = 11 * devicePixelRatio;
+        ctx.beginPath();
+        ctx.moveTo(B[0] - hs * Math.cos(ang - 0.42),
+                   B[1] - hs * Math.sin(ang - 0.42));
+        ctx.lineTo(B[0], B[1]);
+        ctx.lineTo(B[0] - hs * Math.cos(ang + 0.42),
+                   B[1] - hs * Math.sin(ang + 0.42));
+        ctx.closePath(); ctx.fill();
+      };
+      // на высоте оси, по горизонтали за концы системы: правая — ВНИЗ
+      // «+» (наконечник внизу), левая — ВВЕРХ «−» (наконечник вверху)
+      arr(project([wp[0] + 3.2, wp[1] + 0.85], view, w, h),
+          project([wp[0] + 3.2, wp[1] - 0.85], view, w, h));
+      arr(project([wp[0] - 3.2, wp[1] - 0.85], view, w, h),
+          project([wp[0] - 3.2, wp[1] + 0.85], view, w, h));
+      // знаки сторон у наконечников: право «+», лево «−»
+      const pr = project([wp[0] + 3.2, wp[1] - 1.12], view, w, h);
+      const pl = project([wp[0] - 3.2, wp[1] + 1.12], view, w, h);
+      labelQueue.push(["+", "#c6d3f0", pr[0], pr[1], 0, -1, 20,
+                       undefined, undefined]);
+      labelQueue.push(["−", "#c6d3f0", pl[0], pl[1], 0, -1, 20,
+                       undefined, undefined]);
+    }
+  }
+
+  // Теорема Паппа: заметённое тело (растёт с прогрессом полуоборота) —
+  // сцена повёрнута на 90° ПРОТИВ часовой: ось вращения — ВЕРТИКАЛЬ,
+  // фигуры — СЛЕВА от оси. Фигуры: полукруг → шар, прямоугольник →
+  // цилиндр, треугольник → конус, круг → тор.
+  if (scene.id === "pappus") {
+    const k = scene.pKind || 0;
+    const R = scene.pR || 2.5, wF = scene.pW || 2.4,
+          hF = scene.pH || 1.6, rF = scene.pTr || 0.8;
+    const pw = st.bodies[1]; // полюс (точка на оси)
+    const c = project(pw, view, w, h);
+    const psi = (st.bodies[1][4] || 0) * Math.PI / 180;
+    const frac = Math.min(1, (psi % Math.PI) / Math.PI);
+    ctx.fillStyle = `rgba(107,140,201,${0.08 + 0.17 * frac})`;
+    ctx.strokeStyle = "rgba(107,140,201,0.55)";
+    ctx.lineWidth = 1.4 * devicePixelRatio;
+    ctx.beginPath();
+    if (k === 0) {            // шар
+      ctx.arc(c[0], c[1], R * s, 0, Math.PI * 2);
+    } else if (k === 1) {     // цилиндр: стоящий прямоугольник 2h × w
+      const a = project([pw[0] - hF, pw[1] - wF / 2], view, w, h);
+      const b = project([pw[0] + hF, pw[1] + wF / 2], view, w, h);
+      ctx.rect(a[0], a[1], b[0] - a[0], b[1] - a[1]);
+    } else if (k === 2) {     // конус: основание внизу, вершина ВВЕРХ
+      const a = project([pw[0] - hF, pw[1] - wF / 2], view, w, h);
+      const b = project([pw[0] + hF, pw[1] - wF / 2], view, w, h);
+      const d = project([pw[0], pw[1] + wF / 2], view, w, h);
+      ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.lineTo(d[0], d[1]);
+      ctx.closePath();
+    } else {                  // тор: капсула вокруг ГОРИЗОНТАЛЬНОЙ оси ЦТ
+      // Экранная Y — ВНИЗ: точка b (мир +rF, ВЫШЕ центра) на экране
+      // МЕНЬШЕ a — радиус по модулю, прямоугольник — от верхней b
+      const a = project([pw[0] - R, pw[1] - rF], view, w, h);
+      const b = project([pw[0] + R, pw[1] + rF], view, w, h);
+      const rpx = Math.abs(b[1] - a[1]) / 2;
+      ctx.rect(a[0], b[1], b[0] - a[0], a[1] - b[1]);
+      const c1 = project([pw[0] - R, pw[1]], view, w, h);
+      const c2 = project([pw[0] + R, pw[1]], view, w, h);
+      ctx.moveTo(c1[0] + rpx, c1[1]);
+      ctx.arc(c1[0], c1[1], rpx, 0, Math.PI * 2);
+      ctx.moveTo(c2[0] + rpx, c2[1]);
+      ctx.arc(c2[0], c2[1], rpx, 0, Math.PI * 2);
+    }
+    ctx.fill(); ctx.stroke();
+    // ось вращения — ВЕРТИКАЛЬ через полюс + подпись у верхнего конца
+    const ext = k === 0 ? R * 1.25 : (k === 3 ? R + rF + 0.8 : wF / 2 + 0.8);
+    const aT = project([pw[0], pw[1] + ext], view, w, h);
+    const aB = project([pw[0], pw[1] - ext], view, w, h);
+    ctx.strokeStyle = "rgba(198,211,240,0.8)";
+    ctx.lineWidth = 1.6 * devicePixelRatio;
+    ctx.beginPath();
+    ctx.moveTo(aT[0], aT[1]); ctx.lineTo(aB[0], aB[1]);
+    ctx.stroke();
+    placeLabel("ось вращения", "#8b96b3", aT[0] + 12 * devicePixelRatio,
+               aT[1], 0, -1, 16);
+    // путь ЦТ: ГОРИЗОНТАЛЬНЫЙ отрезок ±ρ на высоте ЦТ (проекция
+    // окружности заметания вокруг вертикальной оси)
+    const rhoPx = (scene.rho || 0) * s;
+    const cy = project([pw[0], pw[1] + (scene.pCx || 0)], view, w, h);
+    ctx.strokeStyle = "rgba(255,209,102,0.85)";
+    ctx.setLineDash([5 * devicePixelRatio, 5 * devicePixelRatio]);
+    ctx.lineWidth = 1.6 * devicePixelRatio;
+    ctx.beginPath();
+    ctx.moveTo(cy[0] - rhoPx, cy[1]); ctx.lineTo(cy[0] + rhoPx, cy[1]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
   // Пружины (осциллятор): зигзаг между телами
   for (const [i, j] of scene.springs || []) {
     const A = st.bodies[i], B = st.bodies[j];
@@ -662,14 +896,32 @@ function draw() {
   const wrapArcs = []; // дуги обхвата шкивов — рисуются поверх тел
   {
     const rimAngles = new Map(); // индекс тела-шкива → углы входа нити
+    // Сторона обхвата шкива: если ОБА конца нити ВЫШЕ шкива (подвижный
+    // блок: крепёж сверху и тянут вверх) — нить обхватывает обод СНИЗУ;
+    // иначе (неподвижный блок: концы свисают) — СВЕРХУ.
+    const wrapFrom = new Map(); // индекс шкива → "top" | "bottom"
+    {
+      const partners = new Map();
+      for (const [i, j] of scene.ropes || []) {
+        if (!partners.has(i)) partners.set(i, []);
+        if (!partners.has(j)) partners.set(j, []);
+        partners.get(i).push(j);
+        partners.get(j).push(i);
+      }
+      for (const [bi, ps] of partners) {
+        if ((scene.bodies[bi].shape || "") !== "pulley") continue;
+        const c = st.bodies[bi];
+        const above = ps.every(k => st.bodies[k][1] > c[1] + 1e-6);
+        wrapFrom.set(bi, above ? "bottom" : "top");
+      }
+    }
     for (const [i, j] of scene.ropes || []) {
       const A = st.bodies[i], B = st.bodies[j];
       let pa = project(A, view, w, h), pb = project(B, view, w, h);
       // конец у шкива: точка КАСАНИЯ нити с ободом (геометрия внешнего
       // тела): направление на тело φ, точки касания φ ± acos(R/L);
-      // берём ВЕРХНЮЮ (нить лежит на шкиве сверху) — у стола нить
-      // бруска касается самой верхней точки, груза — правой: обхват —
-      // только верхняя правая четверть обода
+      // сторона касания — по wrapFrom (верх — как у стола, низ —
+      // подвижный блок: обе ветви уходят вверх).
       const rimEnd = (p, q, body) => {
         if ((scene.bodies[body].shape || "") !== "pulley") return p;
         const R = Math.max(5 * devicePixelRatio, scene.bodies[body].radius * s);
@@ -678,9 +930,11 @@ function draw() {
         const phi = Math.atan2(dy, dx);
         const beta = Math.acos(Math.min(1, R / L));
         const t1 = phi + beta, t2 = phi - beta;
-        // верхняя точка касания — меньший экран y
-        const ang = p[1] + Math.sin(t1) * R <= p[1] + Math.sin(t2) * R
-            ? t1 : t2;
+        // верхняя точка касания — меньший экран y, нижняя — больший
+        const yTop = p[1] + Math.sin(t1) * R, yBot = p[1] + Math.sin(t2) * R;
+        const ang = wrapFrom.get(body) === "bottom"
+            ? (yBot >= yTop ? t2 : t1)
+            : (yTop <= yBot ? t1 : t2);
         if (!rimAngles.has(body)) rimAngles.set(body, []);
         rimAngles.get(body).push(ang);
         return [p[0] + Math.cos(ang) * R, p[1] + Math.sin(ang) * R];
@@ -712,11 +966,33 @@ function draw() {
       while (d < -Math.PI) d += 2 * Math.PI;
       if (Math.abs(d) < 1e-3) continue;
       if (Math.abs(d) > Math.PI - 0.1) {
-        // диаметральные входы (слева и справа): охват через верх
-        wrapArcs.push([p[0], p[1], R, -Math.PI, 0, false]);
+        // диаметральные входы (слева и справа): охват через верх —
+        // у подвижного блока (концы выше) — через НИЗ
+        wrapArcs.push(wrapFrom.get(bi) === "bottom"
+            ? [p[0], p[1], R, 0, Math.PI, false]
+            : [p[0], p[1], R, -Math.PI, 0, false]);
       } else {
         wrapArcs.push([p[0], p[1], R, angs[0], angs[1], d < 0]);
       }
+    }
+  }
+
+  // Статика: грузы на НИТЯХ под балкой — точка подвеса на балке
+  // (поворачивается вместе с ней), груз отвесно под ней (нить вертикальна).
+  for (const hs of scene.hangStrings || []) {
+    const b = st.bodies[hs.body], g = st.bodies[hs.to];
+    const rot = (b[4] || 0) * Math.PI / 180; // CW+
+    const axv = [Math.cos(rot), -Math.sin(rot)];
+    const A = [b[0] + axv[0] * hs.at, b[1] + axv[1] * hs.at];
+    const pa = project(A, view, w, h), pb = project(g, view, w, h);
+    ctx.strokeStyle = "rgba(205,214,229,0.9)";
+    ctx.lineWidth = 1.5 * devicePixelRatio;
+    ctx.beginPath();
+    ctx.moveTo(pa[0], pa[1]); ctx.lineTo(pb[0], pb[1]); ctx.stroke();
+    ctx.fillStyle = "#9aa4b8";
+    for (const p of [pa, pb]) {
+      ctx.beginPath();
+      ctx.arc(p[0], p[1], 2.2 * devicePixelRatio, 0, Math.PI * 2); ctx.fill();
     }
   }
 
@@ -758,7 +1034,101 @@ function draw() {
                 : bm.isStatic ? Math.max(2.2 * devicePixelRatio, bm.radius * s)
                 : 9 * devicePixelRatio;
     const shape = bm.shape || "";
-    if (shape === "block") {
+    if (shape === "beam") {
+      // Балка рычага: от −beamA до +beamB вдоль местной оси (метры),
+      // поворот — rot кадра (по часовой — плюс; в canvas rotate плюс и
+      // есть по часовой при экранном y вниз).
+      const rot = (st.bodies[bi][4] || 0) * Math.PI / 180;
+      const aPx = Math.max(6 * devicePixelRatio, bm.beamA * s);
+      const bPx = Math.max(6 * devicePixelRatio, bm.beamB * s);
+      const tPx = Math.max(3 * devicePixelRatio, (bm.beamT || 0.12) * s);
+      ctx.save();
+      ctx.translate(p[0], p[1]);
+      ctx.rotate(rot);
+      ctx.fillStyle = bm.color;
+      ctx.fillRect(-aPx, -tPx / 2, aPx + bPx, tPx);
+      ctx.strokeStyle = "rgba(10,14,28,0.85)";
+      ctx.lineWidth = 1.2 * devicePixelRatio;
+      ctx.strokeRect(-aPx, -tPx / 2, aPx + bPx, tPx);
+      ctx.restore();
+      // ось вращения — точка на балке
+      ctx.fillStyle = "#e8ecf6";
+      ctx.beginPath();
+      ctx.arc(p[0], p[1], 3 * devicePixelRatio, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = "rgba(10,14,28,0.85)";
+      ctx.lineWidth = 1 * devicePixelRatio;
+      ctx.stroke();
+    } else if (shape === "plate") {
+      // Пластина: контур poly в местных координатах, поворот — rot кадра.
+      if (scene.id === "pappus") {
+        // Папп: пластина вращается вокруг ВЕРТИКАЛЬНОЙ оси (сцена
+        // повёрнута на 90° против часовой) — фигуры СЛЕВА от оси,
+        // проекция сжимается К ОСИ по |cosψ| (полуоборот = заметание).
+        const psi = (st.bodies[bi][4] || 0) * Math.PI / 180;
+        const k = scene.pKind || 0;
+        const cq = Math.abs(Math.cos(psi));
+        const R = scene.pR || 2.5, wF = scene.pW || 2.4,
+              hF = scene.pH || 1.6, rF = scene.pTr || 0.8;
+        const bW = st.bodies[bi];
+        ctx.fillStyle = hexA(bm.color, 0.5);
+        ctx.strokeStyle = bm.color;
+        ctx.lineWidth = 2 * devicePixelRatio;
+        ctx.beginPath();
+        if (k === 0) {        // полукруг: половина эллипса СЛЕВА от оси
+          const Rpx = R * s;
+          const rx = Math.max(2 * devicePixelRatio, Rpx * cq);
+          ctx.ellipse(p[0], p[1], rx, Rpx, 0, Math.PI / 2, Math.PI * 1.5,
+                      false);
+          ctx.closePath();
+        } else if (k === 1) { // прямоугольник: бок ЛЕЖИТ на оси
+          const a = project([bW[0] - hF * cq, bW[1] - wF / 2], view, w, h);
+          const b = project([bW[0], bW[1] + wF / 2], view, w, h);
+          ctx.rect(a[0], a[1], b[0] - a[0], b[1] - a[1]);
+        } else if (k === 2) { // треугольник: катет ЛЕЖИТ на оси
+          const a = project([bW[0], bW[1] - wF / 2], view, w, h);
+          const b = project([bW[0], bW[1] + wF / 2], view, w, h);
+          const d = project([bW[0] - hF * cq, bW[1] - wF / 2], view, w, h);
+          ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]);
+          ctx.lineTo(d[0], d[1]); ctx.closePath();
+        } else {              // круг: центр уходит ВЛЕВО от оси на R·cosψ
+          const cq0 = project([bW[0] - R * cq, bW[1]], view, w, h);
+          ctx.ellipse(cq0[0], cq0[1],
+                      Math.max(1.5 * devicePixelRatio, rF * cq * s), rF * s,
+                      0, 0, Math.PI * 2);
+        }
+        ctx.fill(); ctx.stroke();
+      } else {
+        const rot = (st.bodies[bi][4] || 0) * Math.PI / 180;
+        ctx.save();
+        ctx.translate(p[0], p[1]);
+        ctx.rotate(rot);
+        ctx.beginPath();
+        bm.poly.forEach((q, k) => {
+          const x = q[0] * s, y = -q[1] * s; // мир y вверх → экран вниз
+          if (k === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        });
+        ctx.closePath();
+        ctx.fillStyle = hexA(bm.color, 0.45);
+        ctx.fill();
+        ctx.strokeStyle = bm.color;
+        ctx.lineWidth = 1.8 * devicePixelRatio;
+        ctx.stroke();
+        ctx.restore();
+      }
+    } else if (shape === "cog") {
+      // Центр тяжести: классический клетчатый маркер (4 квадранта)
+      const q = 6 * devicePixelRatio;
+      ctx.save();
+      ctx.translate(p[0], p[1]);
+      ctx.fillStyle = "#ffd166";
+      ctx.fillRect(-q, -q, q, q); ctx.fillRect(0, 0, q, q);
+      ctx.fillStyle = "#1c2233";
+      ctx.fillRect(0, -q, q, q); ctx.fillRect(-q, 0, q, q);
+      ctx.strokeStyle = "rgba(10,14,28,0.9)";
+      ctx.lineWidth = 1 * devicePixelRatio;
+      ctx.strokeRect(-q, -q, 2 * q, 2 * q);
+      ctx.restore();
+    } else if (shape === "block") {
       // Брусок: физический размер (длина 2·radius, высота radius);
       // на наклонной плоскости лежит вдоль неё (rotDeg = α)
       const bw = Math.max(4 * devicePixelRatio, bm.radius * s);
@@ -814,63 +1184,77 @@ function draw() {
     ctx.fillStyle = bm.isStatic ? bm.color : bm.color;
     ctx.beginPath(); ctx.arc(p[0], p[1], r, 0, Math.PI * 2); ctx.fill();
     }
+    // Буква «O» у оси вращения тела (ось рычага, шкив, штырь, подвес)
+    if (bm.axisO)
+      labelQueue.push(["O", "#cdd8ec", p[0] + 15 * devicePixelRatio,
+                       p[1] - 15 * devicePixelRatio, 0, -1, 14,
+                       undefined, undefined]);
     // Стрелки тела — замыкание: рисуем после заливок всех тел
     // (m₁g бруска пряталась под заливкой тележки)
     arrowJobs.push(() => {
+    // Векторы сил каталога — у ЛЮБОГО тела, в т.ч. статичного/программного
+    // (статика: грузы рычага ведёт stepHook — силы обязаны показываться)
+    if (scene.forceVecs && st.forces) {
+      const fRef = Math.max(scene.fScale || 1e-6, 1e-6);
+      // Стрелки сил длиннее (85px на максимум): 60px терялись на
+      // фоне брусков; в параллелограмме вся сцена — построение (150px)
+      const kF = (scene.forceParallelogram ? 150 : 85) * devicePixelRatio / fRef;
+      // Параллелограмм сил (равнодействующая): пунктирные стороны по
+      // первым двум векторам; третий вектор (сумма) — диагональ из тела.
+      // Только на теле, к которому приложены силы (у якорей пружин
+      // копии параллелограмма «дублировали» пунктир над креплениями).
+      if (scene.forceParallelogram && scene.forceVecs.length === 3
+          && st.forces[0] && st.forces[1]
+          && bi === scene.forceVecs[0].body) {
+        const v1 = st.forces[0], v2 = st.forces[1];
+        const t1 = [p[0] + v1[0] * kF, p[1] - v1[1] * kF];
+        const t2 = [p[0] + v2[0] * kF, p[1] - v2[1] * kF];
+        const tc = [t1[0] + v2[0] * kF, t1[1] - v2[1] * kF];
+        ctx.strokeStyle = "rgba(190,205,235,0.9)";
+        ctx.setLineDash([6 * devicePixelRatio, 5 * devicePixelRatio]);
+        ctx.lineWidth = 1.7 * devicePixelRatio;
+        ctx.beginPath();
+        ctx.moveTo(t1[0], t1[1]); ctx.lineTo(tc[0], tc[1]);
+        ctx.moveTo(t2[0], t2[1]); ctx.lineTo(tc[0], tc[1]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      scene.forceVecs.forEach((fv, fi) => {
+        if (fv.body !== bi) return;
+        const F = st.forces[fi];
+        if (!F) return;
+        const mag = Math.hypot(F[0], F[1]);
+        if (mag * kF < 3 * devicePixelRatio) return; // ноль не рисуем
+        // В параллелограмме подписи разносим: F₁ — под стрелкой,
+        // F₂ и равнодействующая — над (не слипаются у хвоста)
+        const side = scene.forceParallelogram && fi !== 0 ? -1 : 1;
+        // Якорь силы: смещение от центра тела (метры) — давление и
+        // реакции рисуем ИЗ МЕСТ КОНТАКТА (P₁ — верх тележки, N₂ — пол)
+        const pa = (fv.ax || fv.ay)
+          ? [p[0] + (fv.ax || 0) * s, p[1] - (fv.ay || 0) * s] : p;
+        // Пол читаемости: рядом с огромной N₂ сила трения честно
+        // сжимается в точку с наконечником — вытягиваем её до 12px
+        // (подпись при этом говорит ПРАВДУ: значение настоящее)
+        let fxs = F[0], fys = F[1];
+        const trueLen = mag * kF;
+        if (trueLen < 12 * devicePixelRatio) {
+          const m = trueLen > 0 ? (12 * devicePixelRatio) / trueLen : 1;
+          fxs *= m; fys *= m;
+        }
+        // Знак силы (рычажные сцены): СТОРОНА приложения относительно
+        // оси — справа «+», слева «−»; сила на самой оси (N, T) — без
+        // знака (у грузов совпадает со знаком момента).
+        const bw = st.bodies[bi];
+        const wAx = [bw[0] + (fv.ax || 0), bw[1] + (fv.ay || 0)];
+        const sgn = scene.leverAxes ? leverSign(scene, st, wAx, F)
+                                    : vecSign(scene, F[0], F[1]);
+        drawVector(pa, fxs, fys, fv.color,
+                   `${fv.label} = ${sgn}${mag.toFixed(1)} Н`, kF, side);
+      });
+    }
     if (!bm.isStatic) {
       const v = st.bodies[bi];
       const speed = Math.hypot(v[2], v[3]);
-      // Векторы сил (динамика): каталог сцены + значения кадра — рисуются
-      // всегда (и в сценах без стрелок v/a: Гук, трение, блок, лифт);
-      // масштаб общий — стрелки сопоставимы между телами и по времени.
-      if (scene.forceVecs && st.forces) {
-        const fRef = Math.max(scene.fScale || 1e-6, 1e-6);
-        // Стрелки сил длиннее (85px на максимум): 60px терялись на
-        // фоне брусков; в параллелограмме вся сцена — построение (150px)
-        const kF = (scene.forceParallelogram ? 150 : 85) * devicePixelRatio / fRef;
-        // Параллелограмм сил (равнодействующая): пунктирные стороны по
-        // первым двум векторам; третий вектор (сумма) — диагональ из тела.
-        if (scene.forceParallelogram && scene.forceVecs.length === 3
-            && st.forces[0] && st.forces[1]) {
-          const v1 = st.forces[0], v2 = st.forces[1];
-          const t1 = [p[0] + v1[0] * kF, p[1] - v1[1] * kF];
-          const t2 = [p[0] + v2[0] * kF, p[1] - v2[1] * kF];
-          const tc = [t1[0] + v2[0] * kF, t1[1] - v2[1] * kF];
-          ctx.strokeStyle = "rgba(190,205,235,0.9)";
-          ctx.setLineDash([6 * devicePixelRatio, 5 * devicePixelRatio]);
-          ctx.lineWidth = 1.7 * devicePixelRatio;
-          ctx.beginPath();
-          ctx.moveTo(t1[0], t1[1]); ctx.lineTo(tc[0], tc[1]);
-          ctx.moveTo(t2[0], t2[1]); ctx.lineTo(tc[0], tc[1]);
-          ctx.stroke();
-          ctx.setLineDash([]);
-        }
-        scene.forceVecs.forEach((fv, fi) => {
-          if (fv.body !== bi) return;
-          const F = st.forces[fi];
-          if (!F) return;
-          const mag = Math.hypot(F[0], F[1]);
-          if (mag * kF < 3 * devicePixelRatio) return; // ноль не рисуем
-          // В параллелограмме подписи разносим: F₁ — под стрелкой,
-          // F₂ и равнодействующая — над (не слипаются у хвоста)
-          const side = scene.forceParallelogram && fi !== 0 ? -1 : 1;
-          // Якорь силы: смещение от центра тела (метры) — давление и
-          // реакции рисуем ИЗ МЕСТ КОНТАКТА (P₁ — верх тележки, N₂ — пол)
-          const pa = (fv.ax || fv.ay)
-            ? [p[0] + (fv.ax || 0) * s, p[1] - (fv.ay || 0) * s] : p;
-          // Пол читаемости: рядом с огромной N₂ сила трения честно
-          // сжимается в точку с наконечником — вытягиваем её до 12px
-          // (подпись при этом говорит ПРАВДУ: значение настоящее)
-          let fxs = F[0], fys = F[1];
-          const trueLen = mag * kF;
-          if (trueLen < 12 * devicePixelRatio) {
-            const m = trueLen > 0 ? (12 * devicePixelRatio) / trueLen : 1;
-            fxs *= m; fys *= m;
-          }
-          drawVector(pa, fxs, fys, fv.color,
-                     `${fv.label} = ${vecSign(scene, F[0], F[1])}${mag.toFixed(1)} Н`, kF, side);
-        });
-      }
       if (scene.overlay === "river") {
         // Сложение скоростей: v_отн + v_теч = v_абс с параллелограммом.
         const vRef = Math.max(scene.vScale || 1e-6, 1e-6);
@@ -977,6 +1361,108 @@ function draw() {
     drawSceneDims(scene, stD, view, w, h);
   }
 
+  // ---------- Статика: моменты, плечи, подвесы ----------
+  // Дуги моментов вокруг оси: ПО ЧАСОВОЙ — ПЛЮС (дуга по часовой со
+  // знаком «+» в подписи), против часовой — минус. Радиус дуги ∝ |M|.
+  if (scene.momentVecs && scene.momentVecs.length && st.moments) {
+    // масштаб дуг: максимум |M| по прогону (для угла дуги)
+    const mRef = new Array(scene.momentVecs.length).fill(1e-9);
+    for (const fr of scene.frames)
+      if (fr[4])
+        fr[4].forEach((m, k) => {
+          if (k < mRef.length && Math.abs(m) > mRef[k]) mRef[k] = Math.abs(m);
+        });
+    scene.momentVecs.forEach((mv, i) => {
+      const M = st.moments[i];
+      if (Math.abs(M) < 1e-6) return;
+      const cw = M > 0; // + = по часовой стрелке
+      const p = project(st.bodies[mv.body], view, w, h); // ось вращения
+      const R = (i === 0 ? 30 : 46) * devicePixelRatio;
+      const span = clamp(2.4 * Math.abs(M) / mRef[i] + 0.25, 0.35, 2.6);
+      // правая сторона — CW (+), левая — CCW (−)
+      let a0, a1;
+      if (cw) { a0 = -span / 2 - 0.35; a1 = a0 + span; }
+      else { a0 = Math.PI + span / 2 + 0.35; a1 = a0 - span; }
+      ctx.strokeStyle = mv.color;
+      ctx.fillStyle = mv.color;
+      ctx.lineWidth = 2.2 * devicePixelRatio;
+      ctx.beginPath();
+      ctx.arc(p[0], p[1], R, a0, a1, !cw);
+      ctx.stroke();
+      // стрелка на «ведущем» конце дуги (по направлению вращения)
+      const aTip = a1;
+      const tang = cw ? [ -Math.sin(aTip), Math.cos(aTip) ]
+                      : [  Math.sin(aTip), -Math.cos(aTip) ];
+      const tip = [p[0] + Math.cos(aTip) * R, p[1] + Math.sin(aTip) * R];
+      const hs = 7 * devicePixelRatio;
+      ctx.beginPath();
+      ctx.moveTo(tip[0] + tang[0] * hs, tip[1] + tang[1] * hs);
+      ctx.lineTo(tip[0] + tang[0] * hs * 0.2 - tang[1] * hs * 0.8,
+                 tip[1] + tang[1] * hs * 0.2 + tang[0] * hs * 0.8);
+      ctx.lineTo(tip[0] + tang[0] * hs * 0.2 + tang[1] * hs * 0.8,
+                 tip[1] + tang[1] * hs * 0.2 - tang[0] * hs * 0.8);
+      ctx.closePath();
+      ctx.fill();
+      // подпись со ЗНАКОМ: + — по часовой, − — против
+      const mid = (a0 + a1) / 2;
+      const lp = [p[0] + Math.cos(mid) * (R + 20 * devicePixelRatio),
+                  p[1] + Math.sin(mid) * (R + 20 * devicePixelRatio)];
+      placeLabel(`${mv.label} = ${M >= 0 ? "+" : "−"}${Math.abs(M).toFixed(1)} Н·м`,
+                 mv.color, lp[0], lp[1], mid, 1, 15);
+    });
+  }
+  // Плечи сил: размерные линии ВДОЛЬ балки (вращаются вместе с ней).
+  if (scene.armDims && scene.armDims.length) {
+    for (const ad of scene.armDims) {
+      const b = st.bodies[ad.body];
+      const rot = (b[4] || 0) * Math.PI / 180; // CW+
+      const ax = [Math.cos(rot), -Math.sin(rot)]; // мировая ось балки
+      const A = [b[0] + ax[0] * ad.from, b[1] + ax[1] * ad.from];
+      const B = [b[0] + ax[0] * ad.to, b[1] + ax[1] * ad.to];
+      drawDim(A, B, ad.label, ad.side || 1, view, w, h);
+    }
+  }
+  // Линия действия силы + плечо-перпендикуляр от оси (момент силы):
+  // по первой силе каталога, приложенной к своему телу.
+  if (scene.armPerp && scene.forceVecs && st.forces && st.forces[0]) {
+    const fv = scene.forceVecs[0];
+    const app = st.bodies[fv.body];       // точка приложения силы
+    const F = st.forces[0];
+    const mag = Math.hypot(F[0], F[1]);
+    if (mag > 1e-6) {
+      const u = [F[0] / mag, F[1] / mag];
+      // линия действия: пунктир через точку приложения (в обе стороны)
+      const Lw = Math.max(6.0, ...scene.bodies.map(bm => bm.beamB || 0)) * 1.6;
+      const A = project([app[0] - u[0] * Lw, app[1] - u[1] * Lw], view, w, h);
+      const B = project([app[0] + u[0] * Lw, app[1] + u[1] * Lw], view, w, h);
+      ctx.strokeStyle = "rgba(139,150,179,0.65)";
+      ctx.setLineDash([6 * devicePixelRatio, 5 * devicePixelRatio]);
+      ctx.lineWidth = 1.2 * devicePixelRatio;
+      ctx.beginPath(); ctx.moveTo(A[0], A[1]); ctx.lineTo(B[0], B[1]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      // основание перпендикуляра от оси (тело 0) к линии действия
+      const piv = st.bodies[0];
+      const t = (piv[0] - app[0]) * u[0] + (piv[1] - app[1]) * u[1];
+      const foot = [app[0] + u[0] * t, app[1] + u[1] * t];
+      const arm = Math.hypot(piv[0] - foot[0], piv[1] - foot[1]);
+      if (arm > 0.05)
+        drawDim([piv[0], piv[1]], foot, `плечо d = ${arm.toFixed(2)} м`, 1,
+                view, w, h);
+    }
+  }
+  // Подвижный блок: подвес груза-ящика к оси блока (короткая стойка)
+  if (scene.id === "movable_pulley") {
+    const p0 = st.bodies[0], p3 = st.bodies[3];
+    const rP = scene.bodies[0].radius;
+    const a = project([p0[0], p0[1] - rP], view, w, h);
+    const b = project([p3[0], p3[1] + 0.4], view, w, h);
+    ctx.strokeStyle = "rgba(154,164,184,0.9)";
+    ctx.lineWidth = 2 * devicePixelRatio;
+    ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]);
+    ctx.stroke();
+  }
+
   // Дуги обхвата шкивов (поверх тел): нить лежит на ободе
   for (const [ax, ay, R, a0, a1, acw] of wrapArcs) {
     ctx.strokeStyle = "rgba(228,235,248,0.95)";
@@ -992,6 +1478,25 @@ function draw() {
     // брусков и подписи сил зажимались в угол между ней и краем канвы
     const b = st.bodies[0];
     const speed = Math.hypot(b[2], b[3]);
+    // Статика (вращающиеся балки/пластины): φ — угол поворота (по
+    // часовой — плюс), ω — угловая скорость по соседним кадрам.
+    const rotBi = scene.bodies.findIndex(bm => bm.shape === "beam" ||
+                                               bm.shape === "plate");
+    const hasRot = rotBi >= 0 && st.bodies[rotBi] &&
+                   st.bodies[rotBi].length > 4;
+    if (hasRot) {
+      const phi = st.bodies[rotBi][4];
+      const i0 = Math.max(0, Math.floor(state.frame) - 1);
+      const i1 = Math.min(scene.frames.length - 1, Math.floor(state.frame) + 1);
+      const dtw = scene.frames[i1][0] - scene.frames[i0][0];
+      const om = dtw > 1e-6
+          ? (scene.frames[i1][1][rotBi][4] - scene.frames[i0][1][rotBi][4]) / dtw
+          : 0;
+      $("hud").innerHTML =
+        `<span class="t">t = ${st.t.toFixed(2)} с</span> · ` +
+        `φ = <span class="e">${phi.toFixed(1)}°</span> · ` +
+        `ω = <span class="e">${om.toFixed(1)} °/с</span>`;
+    } else {
     // Проекции — только криволинейной КИНЕМАТИКЕ (броски): в динамике
     // строка v_x/v_y — шум, а плашка нужна низенькая
     const showXY = scene.section === "kinematics" &&
@@ -1005,6 +1510,7 @@ function draw() {
         ? `<br>v<sub>x</sub> = <span class="e">${b[2].toFixed(2)}</span> · ` +
           `v<sub>y</sub> = <span class="e">${b[3].toFixed(2)}</span> м/с`
         : "");
+    }
   }
   $("time").textContent = `${st.t.toFixed(2)} / ${scene.frames[scene.frames.length - 1][0].toFixed(1)} с`;
 
@@ -1460,6 +1966,20 @@ function placeLabel(text, color, refX, refY, ang, side, gap, ex, ey, vecMark) {
   }
 }
 
+// Знак силы в рычажной сцене — СТОРОНА приложения относительно оси O:
+// справа от оси «+», слева «−» (как направляющие стрелки у оси). Сила на
+// самой оси (N, T) — без знака. Для вертикальных сил (грузы: m₁g/m₂g)
+// совпадает со знаком момента: право-вниз «+», лево-вниз «−». У силы на
+// конце вращающегося рычага (сцена «момент силы») знак меняется, когда
+// ПЛЕЧО проходит вертикаль — конец перешёл на другую сторону оси.
+function leverSign(scene, st, wAx, F) {
+  const pi = scene.bodies.findIndex(bm => bm.shape === "beam");
+  if (pi < 0) return vecSign(scene, F[0], F[1]);
+  const dx = wAx[0] - st.bodies[pi][0];
+  if (Math.abs(dx) < 1e-6) return "";
+  return dx > 0 ? "+" : "−";
+}
+
 function drawVector(p, vx, vy, color, label, k, side = 1, atTip = false) {
   const dx = vx * k, dy = -vy * k;
   if (Math.hypot(dx, dy) < 2) return;
@@ -1604,6 +2124,217 @@ function plotSeries(scene) {
   return { vArr, cArr, axis };
 }
 
+// Рычажные сцены: график МОМЕНТОВ M₁, M₂ и ΣM — по часовой «+», против
+// «−». Все три кривые — в одних единицах (Н·м) на общей оси с нулём:
+// видно, как грузы тянут в разные стороны и когда сумма обращается в 0.
+function drawMomentsPanel(scene, w, h) {
+  const n = scene.frames.length;
+  if (n < 2) return;
+  const mL = 40 * devicePixelRatio, mB = 16 * devicePixelRatio,
+        mT = 6 * devicePixelRatio, mR = 8 * devicePixelRatio;
+  const pw = w - mL - mR, ph = h - mT - mB;
+  const X = k => mL + k / (n - 1) * pw;
+  const mk = scene.momentVecs.map((mv, i) =>
+      scene.frames.map(f => (f[4] && f[4][i] !== undefined) ? f[4][i] : 0));
+  if (mk.length < 2) return;
+  const sum = scene.frames.map((f, k) => mk[0][k] + mk[1][k]);
+  const series = [
+    { arr: mk[0], color: scene.momentVecs[0].color || "#ff5252",
+      lbl: scene.momentVecs[0].label },
+    { arr: mk[1], color: scene.momentVecs[1].color || "#3c78ff",
+      lbl: scene.momentVecs[1].label },
+    { arr: sum, color: "#7ce38b", lbl: "ΣM" },
+  ];
+  let lo = Infinity, hi = -Infinity;
+  for (const s of series)
+    for (const v of s.arr) { if (v < lo) lo = v; if (v > hi) hi = v; }
+  if (!isFinite(lo)) return;
+  if (hi - lo < 1e-9) { lo -= 0.5; hi += 0.5; }
+  const pad = (hi - lo) * 0.12; lo -= pad; hi += pad;
+  const Y = v => mT + ph - (v - lo) / (hi - lo) * ph;
+  // нулевая ось: моменты меняют знак — линия 0 обязательна
+  if (lo < 0 && hi > 0) {
+    ectx.strokeStyle = "rgba(139,150,179,0.6)";
+    ectx.lineWidth = 1 * devicePixelRatio;
+    ectx.beginPath();
+    ectx.moveTo(mL, Y(0)); ectx.lineTo(w - mR, Y(0)); ectx.stroke();
+  }
+  for (const s of series) {
+    ectx.strokeStyle = s.color;
+    ectx.lineWidth = 1.6 * devicePixelRatio;
+    ectx.beginPath();
+    s.arr.forEach((v, k) => {
+      const x = X(k), y = Y(v);
+      k ? ectx.lineTo(x, y) : ectx.moveTo(x, y);
+    });
+    ectx.stroke();
+  }
+  // деления слева (Н·м) — «красивые» 1-2-5
+  const raw = (hi - lo) / 4, pow = Math.pow(10, Math.floor(Math.log10(raw)));
+  let step = pow * 10;
+  for (const m of [1, 2, 5, 10]) if (pow * m >= raw) { step = pow * m; break; }
+  ectx.font = `${10 * devicePixelRatio}px system-ui`;
+  ectx.fillStyle = "rgba(139,150,179,0.9)";
+  ectx.textAlign = "right"; ectx.textBaseline = "middle";
+  for (let v = Math.ceil(lo / step) * step; v <= hi + step * 1e-6; v += step) {
+    const y = Y(v);
+    if (y < mT || y > mT + ph) continue;
+    ectx.fillText(Math.abs(v) >= 100 ? v.toFixed(0) : +v.toFixed(2) + "",
+                  mL - 4 * devicePixelRatio, y);
+  }
+  // рамка + ось времени
+  ectx.strokeStyle = "rgba(139,150,179,0.45)";
+  ectx.lineWidth = 1;
+  ectx.strokeRect(mL, mT, pw, ph);
+  const tEnd = scene.frames[n - 1][0];
+  ectx.textAlign = "center"; ectx.textBaseline = "top";
+  const rawT = tEnd / 4, powT = Math.pow(10, Math.floor(Math.log10(rawT || 1)));
+  let stepT = powT * 10;
+  for (const m of [1, 2, 5, 10]) if (powT * m >= rawT) { stepT = powT * m; break; }
+  for (let tv = 0; tv <= tEnd + stepT * 1e-6; tv += stepT) {
+    const x = mL + tv / tEnd * pw;
+    if (x > w - mR) continue;
+    ectx.fillText(+tv.toFixed(2) + "", x, mT + ph + 4 * devicePixelRatio);
+  }
+  // легенда + единицы + маркер текущего кадра
+  ectx.textAlign = "left"; ectx.textBaseline = "alphabetic";
+  ectx.font = `600 ${10.5 * devicePixelRatio}px system-ui`;
+  let lx = mL + 8 * devicePixelRatio;
+  for (const s of series) {
+    ectx.strokeStyle = s.color;
+    ectx.lineWidth = 2.4 * devicePixelRatio;
+    ectx.beginPath();
+    ectx.moveTo(lx, mT + 8 * devicePixelRatio);
+    ectx.lineTo(lx + 12 * devicePixelRatio, mT + 8 * devicePixelRatio);
+    ectx.stroke();
+    ectx.fillStyle = s.color;
+    ectx.fillText(s.lbl, lx + 15 * devicePixelRatio, mT + 11.5 * devicePixelRatio);
+    lx += (15 + 14 + s.lbl.length * 6.4) * devicePixelRatio;
+  }
+  ectx.fillStyle = "rgba(139,150,179,0.9)";
+  ectx.textAlign = "right";
+  ectx.font = `${10.5 * devicePixelRatio}px system-ui`;
+  ectx.fillText("M, Н·м", w - 4 * devicePixelRatio, mT + 8 * devicePixelRatio);
+  ectx.fillText("t, с", w - 4 * devicePixelRatio, h - 2 * devicePixelRatio);
+  const kx = X(Math.round(state.frame));
+  ectx.strokeStyle = "rgba(91,140,255,0.9)";
+  ectx.lineWidth = 1;
+  ectx.beginPath(); ectx.moveTo(kx, mT); ectx.lineTo(kx, mT + ph); ectx.stroke();
+  // текущие значения — как на секундомере урока
+  const st = frameState(scene, state.frame);
+  const M1 = st.moments ? st.moments[0] : 0, M2 = st.moments ? st.moments[1] : 0;
+  const sg = v => (v >= 0 ? "+" : "−") + Math.abs(v).toFixed(1);
+  $("einfo").innerHTML =
+    `<span style="color:#ff5252">— M₁(t)</span><br>` +
+    `M₁ = ${sg(M1)} Н·м<br>` +
+    `<span style="color:#3c78ff">— M₂(t)</span><br>` +
+    `M₂ = ${sg(M2)} Н·м<br>` +
+    `<span style="color:#7ce38b">— ΣM(t)</span><br>` +
+    `ΣM = ${sg(M1 + M2)} Н·м`;
+}
+
+// Сцены вращения (момент силы, ЦТ пластины): φ(t) и ω(t) — разгон рычага
+// и затухание качаний пластины видны сразу; v/x у почти неподвижной
+// оси неинформативны.
+function drawRotPanel(scene, w, h) {
+  const n = scene.frames.length;
+  if (n < 2) return;
+  const mL = 34 * devicePixelRatio, mB = 16 * devicePixelRatio,
+        mT = 6 * devicePixelRatio, mR = 40 * devicePixelRatio;
+  const pw = w - mL - mR, ph = h - mT - mB;
+  const X = k => mL + k / (n - 1) * pw;
+  const bi = scene.bodies.findIndex(bm => bm.shape === "beam" ||
+                                         bm.shape === "plate");
+  if (bi < 0) return;
+  const phi = scene.frames.map(f => (f[1][bi][4] !== undefined
+                                     ? f[1][bi][4] : 0));
+  const om = phi.map((v, k) => {
+    const k1 = Math.min(n - 1, k + 1);
+    const dt = scene.frames[k1][0] - scene.frames[k][0];
+    return dt > 1e-9 ? (phi[k1] - phi[k]) / dt : 0;
+  });
+  const drawSeries = (arr, color, isLeft) => {
+    let lo = Math.min(...arr), hi = Math.max(...arr);
+    if (hi - lo < 1e-9) { lo -= 0.5; hi += 0.5; }
+    const pad = (hi - lo) * 0.12; lo -= pad; hi += pad;
+    const Y = v => mT + ph - (v - lo) / (hi - lo) * ph;
+    if (lo < 0 && hi > 0) {
+      ectx.globalAlpha = 0.55;
+      ectx.strokeStyle = color;
+      ectx.lineWidth = 1 * devicePixelRatio;
+      ectx.beginPath(); ectx.moveTo(mL, Y(0)); ectx.lineTo(w - mR, Y(0));
+      ectx.stroke();
+      ectx.globalAlpha = 1;
+    }
+    ectx.strokeStyle = color;
+    ectx.lineWidth = 1.6 * devicePixelRatio;
+    ectx.beginPath();
+    arr.forEach((v, k) => {
+      const x = X(k), y = Y(v);
+      k ? ectx.lineTo(x, y) : ectx.moveTo(x, y);
+    });
+    ectx.stroke();
+    // деления: слева (φ), справа (ω)
+    const raw = (hi - lo) / 4, pow = Math.pow(10, Math.floor(Math.log10(raw)));
+    let step = pow * 10;
+    for (const m of [1, 2, 5, 10]) if (pow * m >= raw) { step = pow * m; break; }
+    ectx.font = `${10 * devicePixelRatio}px system-ui`;
+    ectx.fillStyle = color;
+    ectx.strokeStyle = "rgba(139,150,179,0.35)";
+    ectx.lineWidth = 1;
+    ectx.textAlign = isLeft ? "right" : "left";
+    ectx.textBaseline = "middle";
+    for (let v = Math.ceil(lo / step) * step; v <= hi + step * 1e-6; v += step) {
+      const y = Y(v);
+      if (y < mT || y > mT + ph) continue;
+      const xa = isLeft ? mL : w - mR, dir = isLeft ? -1 : 1;
+      ectx.beginPath();
+      ectx.moveTo(xa, y); ectx.lineTo(xa + dir * 3 * devicePixelRatio, y);
+      ectx.stroke();
+      ectx.fillText(Math.abs(v) >= 100 ? v.toFixed(0) : +v.toFixed(1) + "",
+                    xa + dir * 5 * devicePixelRatio, y);
+    }
+  };
+  drawSeries(phi, "#8cc8ff", true);
+  drawSeries(om, "#ffb347", false);
+  ectx.strokeStyle = "rgba(139,150,179,0.45)";
+  ectx.lineWidth = 1;
+  ectx.strokeRect(mL, mT, pw, ph);
+  const tEnd = scene.frames[n - 1][0];
+  ectx.font = `${10 * devicePixelRatio}px system-ui`;
+  ectx.fillStyle = "rgba(139,150,179,0.9)";
+  ectx.textAlign = "center"; ectx.textBaseline = "top";
+  for (let k = 0; k <= 4; k++) {
+    const tv = tEnd * k / 4;
+    ectx.fillText(+tv.toFixed(1) + "", mL + pw * k / 4, mT + ph + 4 * devicePixelRatio);
+  }
+  ectx.textAlign = "left"; ectx.textBaseline = "alphabetic";
+  ectx.font = `600 ${10.5 * devicePixelRatio}px system-ui`;
+  ectx.fillStyle = "#8cc8ff";
+  ectx.fillText("φ, °", 4 * devicePixelRatio, mT + 8 * devicePixelRatio);
+  ectx.fillStyle = "#ffb347";
+  ectx.textAlign = "right";
+  ectx.fillText("ω, °/с", w - 4 * devicePixelRatio, mT + 8 * devicePixelRatio);
+  ectx.fillStyle = "rgba(139,150,179,0.9)";
+  ectx.fillText("t, с", w - 4 * devicePixelRatio, h - 2 * devicePixelRatio);
+  const kx = X(Math.round(state.frame));
+  ectx.strokeStyle = "rgba(91,140,255,0.9)";
+  ectx.lineWidth = 1;
+  ectx.beginPath(); ectx.moveTo(kx, mT); ectx.lineTo(kx, mT + ph); ectx.stroke();
+  const st = frameState(scene, state.frame);
+  const phiNow = st.bodies[bi][4] || 0;
+  const i1 = Math.min(n - 1, Math.round(state.frame) + 1);
+  const i0 = Math.max(0, Math.round(state.frame));
+  const dtw = scene.frames[i1][0] - scene.frames[i0][0];
+  const omNow = dtw > 1e-9
+      ? (scene.frames[i1][1][bi][4] - scene.frames[i0][1][bi][4]) / dtw : 0;
+  $("einfo").innerHTML =
+    `<span style="color:#8cc8ff">— φ(t)</span><br>` +
+    `φ = ${phiNow.toFixed(1)}°<br>` +
+    `<span style="color:#ffb347">— ω(t)</span><br>` +
+    `ω = ${omNow.toFixed(1)} °/с`;
+}
+
 function drawEnergy() {
   const scene = state.cur;
   if (!scene) return;
@@ -1616,6 +2347,17 @@ function drawEnergy() {
   const w = ep.width, h = ep.height;
   ectx.fillStyle = "#0f1527";
   ectx.fillRect(0, 0, w, h);
+  // Статика: рычажные сцены — ГРАФИК МОМЕНТОВ (M₁, M₂, ΣM) вместо v/x
+  // (тела почти неподвижны — v/x неинформативен); сцены вращения — φ/ω.
+  if (scene.momentVecs && scene.momentVecs.length >= 2 &&
+      ["levers", "com_beam", "bent_rod"].includes(scene.id)) {
+    drawMomentsPanel(scene, w, h);
+    return;
+  }
+  if (scene.id === "moment" || scene.id === "com_plate") {
+    drawRotPanel(scene, w, h);
+    return;
+  }
   const { vArr, cArr, axis } = plotSeries(scene);
   const n = vArr.length;
   if (n < 2) return;
@@ -1951,6 +2693,54 @@ for (const id of Object.keys(state.scenes)) {
       dims.push({ x1: xLeft, y1: 0, x2: xLeft, y2: sc.riverWidth || p0[1] + maxY * 0,
                   label: `W = ${(sc.riverWidth || 0).toFixed(0)} м`, side: -1 });
     }
+    // Статика: Папп — параметры фигуры для рисования (сцены и силуэта)
+    if (sc.id === "pappus") {
+      const val = n => {
+        const f = (sc.fields || []).find(q => q.name === n);
+        return f ? f.value : 0;
+      };
+      const k = Math.round(val("kind")) || 0;
+      sc.pKind = k;
+      sc.pR = val("R"); sc.pW = val("w");
+      sc.pH = val("h"); sc.pTr = val("r");
+      sc.rho = k === 0 ? 4 * sc.pR / (3 * Math.PI)
+              : k === 1 ? sc.pH / 2
+              : k === 2 ? sc.pH / 3
+              : sc.pR; // тор: ЦТ в центре круга
+      sc.pCx = k === 2 ? -sc.pW / 6 : 0;
+    }
+    // Статика: наклонная плоскость — золотое правило. h — высота
+    // (вертикальный катет у вершины), L — длина хода по плоскости.
+    if (sc.id === "incline_hold") {
+      const val = n => {
+        const f = (sc.fields || []).find(q => q.name === n);
+        return f ? f.value : 0;
+      };
+      const a = (val("angleDeg") || 30) * Math.PI / 180;
+      const Lp = sc.inclineLen;
+      const xV = Lp, yV = Lp * Math.tan(a);
+      dims.push({ x1: xV + gap * 0.6, y1: 0, x2: xV + gap * 0.6, y2: yV,
+                  label: `h = ${yV.toFixed(1)} м`, side: 1 });
+      dims.push({ x1: 0.6 * Math.cos(a), y1: 0.6 * Math.sin(a),
+                  x2: (Lp - 0.6) * Math.cos(a), y2: (Lp - 0.6) * Math.sin(a),
+                  label: `L = h/sin α = ${(yV / Math.sin(a)).toFixed(1)} м`,
+                  side: -1 });
+    }
+    // Статика: подвижный блок — золотое правило. h — ход груза,
+    // 2h — ход руки (вдвое больше): вертикальные линии у тел.
+    if (sc.id === "movable_pulley") {
+      const b0 = sc.frames[0][1][3], bN = sc.frames[sc.frames.length - 1][1][3]; // ящик
+      const h0 = sc.frames[0][1][2], hN = sc.frames[sc.frames.length - 1][1][2]; // рука
+      const dG = Math.abs(bN[1] - b0[1]);
+      if (dG > 0.25) {
+        dims.push({ x1: b0[0] - 1.1, y1: b0[1], x2: b0[0] - 1.1, y2: bN[1],
+                    label: `h = ${dG.toFixed(2)} м`, side: -1 });
+        const dH = Math.abs(hN[1] - h0[1]);
+        if (dH > 0.25)
+          dims.push({ x1: h0[0] + 1.1, y1: h0[1], x2: h0[0] + 1.1, y2: hN[1],
+                      label: `2h = ${dH.toFixed(2)} м`, side: 1 });
+      }
+    }
     // Динамика: промежуток пути s — как S/L в кинематике. Обычно —
     // размерная линия ВДОЛЬ пути (старт → конец), ниже на ~70px;
     // pathDimBelow — ГОРИЗОНТАЛЬНО и ниже ВСЕЙ сцены (стек: вдоль
@@ -2074,7 +2864,7 @@ window.addEventListener("keydown", e => {
     if (!titles[sec]) { titles[sec] = sec; order.push(sec); }
   }
   const SEC_TITLES = { kinematics: "Кинематика", dynamics: "Динамика",
-                       mechanics: "Механика" };
+                       statics: "Статика", mechanics: "Механика" };
   const secs = $("sections");
   for (const sec of order) {
     const b = document.createElement("button");

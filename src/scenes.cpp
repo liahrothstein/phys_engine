@@ -1313,6 +1313,28 @@ bool buildScene(const std::string& id, const std::map<std::string, double>& para
         meta = buildCarTurn(world, makeCarTurnParams(params));
     } else if (id == "vert_circle") {
         meta = buildVertCircle(world, makeVertCircleParams(params));
+    } else if (id == "equilibrium") {
+        meta = buildEquilibrium(world, makeEquilibriumParams(params));
+    } else if (id == "force_balance") {
+        meta = buildForceBalance(world, makeForceBalanceParams(params));
+    } else if (id == "moment") {
+        meta = buildMoment(world, makeMomentParams(params));
+    } else if (id == "levers") {
+        meta = buildLever(world, makeLeverParams(params));
+    } else if (id == "fixed_pulley") {
+        meta = buildFixedPulley(world, makeFixedPulleyParams(params));
+    } else if (id == "movable_pulley") {
+        meta = buildMovablePulley(world, makeMovablePulleyParams(params));
+    } else if (id == "incline_hold") {
+        meta = buildInclineHold(world, makeInclineHoldParams(params));
+    } else if (id == "com_beam") {
+        meta = buildComBeam(world, makeComBeamParams(params));
+    } else if (id == "com_plate") {
+        meta = buildComPlate(world, makeComPlateParams(params));
+    } else if (id == "pappus") {
+        meta = buildPappus(world, makePappusParams(params));
+    } else if (id == "bent_rod") {
+        meta = buildBentRod(world, makeBentRodParams(params));
     } else if (id == "stars") {
         meta = buildBinaryStars(world, makeStarsParams(params));
     } else if (id == "oscillator") {

@@ -669,3 +669,450 @@ TEST_CASE("Динамика: вертикальная окружность — �
         CHECK(rDev < 5e-3); // стержень держит окружность
     }
 }
+
+// ---------- Раздел «Статика»: формулы конспекта на своих сценах ----------
+
+// Прогон сцены с программными телами: stepHook + world.step как в экспортёре.
+static void runScene(const phys::scenes::SceneMeta& meta, World& w, double tEnd) {
+    double t = 0.0;
+    for (int i = 0; i < 240 * 60 + 8 && t < tEnd - 1e-9; ++i) {
+        if (meta.stepHook) meta.stepHook(w, t);
+        w.step(meta.dt);
+        t += meta.dt;
+    }
+}
+
+TEST_CASE("Статика: три вида равновесия — яма возвращает, горка уводит") {
+    using namespace phys;
+    // Малая амплитуда: период ямы T = 2π/√(2gk), через четверть периода
+    // шарик проходит дно.
+    {
+        scenes::EquilibriumParams p;
+        p.x0 = 0.4; // маленькая амплитуда — почти гармонические колебания
+        World w;
+        auto meta = scenes::buildEquilibrium(w, p);
+        const double T = 2.0 * std::numbers::pi / std::sqrt(2.0 * p.g * p.k);
+        runScene(meta, w, 0.25 * T);
+        CHECK(std::abs(w.bodies()[0].pos.x) < 0.15 * p.x0); // у дна
+        // Энергия трёх шариков сохраняется (трения нет)
+        World w0;
+        auto meta0 = scenes::buildEquilibrium(w0, p);
+        runScene(meta0, w0, 0.0);
+        const double E0 = meta.totalEnergy(w0.bodies());
+        const double E1 = meta.totalEnergy(w.bodies());
+        CHECK(E1 == doctest::Approx(E0).epsilon(0.01));
+        // Горка (неустойчивое): шарик уехал от вершины, но энергия та же
+        CHECK(std::abs(w.bodies()[1].pos.x) > p.x0);
+        // Плоскость (безразличное): стоит на месте
+        CHECK(w.bodies()[2].pos.x == doctest::Approx(p.x0).epsilon(1e-12));
+    }
+    // Силы на плоскости: N = mg (равновесие), равнодействующая = 0.
+    {
+        scenes::EquilibriumParams p;
+        World w;
+        auto meta = scenes::buildEquilibrium(w, p);
+        const auto F = meta.forceValues(w.bodies(), 0.0);
+        CHECK(F[6].x == doctest::Approx(0.0).epsilon(1e-9));   // mg_x
+        CHECK(F[6].y == doctest::Approx(-p.m * p.g).epsilon(1e-9));
+        CHECK(F[7].y == doctest::Approx(p.m * p.g).epsilon(1e-9)); // N = mg
+        CHECK(F[8].x == 0.0); CHECK(F[8].y == 0.0);           // ΣF = 0
+    }
+}
+
+TEST_CASE("Статика: равновесие сил — T₁ + T₂ + mg = 0 на пружинах") {
+    using namespace phys;
+    scenes::ForceBalanceParams p;
+    World w;
+    auto meta = scenes::buildForceBalance(w, p);
+    runScene(meta, w, 8.0); // затухающие колебания успели утихнуть
+    const double len0 = std::hypot(p.spread, p.H);
+    const double sinA = p.H / len0;
+    const double yEq = -p.m * p.g / ((p.k1 + p.k2) * sinA * sinA);
+    CHECK(std::abs(w.bodies()[0].pos.x) < 0.08); // качания затухли
+    CHECK(w.bodies()[0].pos.y == doctest::Approx(yEq).epsilon(0.03));
+    // В покое сумма трёх сил ~0 (параллелограмм замыкается)
+    const auto F = meta.forceValues(w.bodies(), 8.0);
+    const double sx = F[0].x + F[1].x + F[2].x;
+    const double sy = F[0].y + F[1].y + F[2].y;
+    CHECK(std::hypot(sx, sy) < 0.15 * p.m * p.g);
+}
+
+TEST_CASE("Статика: момент силы — M = ±F·d·sinβ, рычаг раскручивается") {
+    using namespace phys;
+    scenes::MomentParams p; // β = −90°: сила вниз на правом плече
+    World w;
+    auto meta = scenes::buildMoment(w, p);
+    // Момент CW+ = −Fd·sinβ = +Fd: по часовой — ПЛЮС
+    const double Mcw = -p.F * p.d * std::sin(-std::numbers::pi / 2.0);
+    CHECK(Mcw == doctest::Approx(p.F * p.d).epsilon(1e-12));
+    const auto M = meta.momentValues(w.bodies(), 0.0);
+    CHECK(M[0] == doctest::Approx(Mcw).epsilon(1e-9));
+    // Раскрут: θ(t) = ½εt², ε = M/I, I = m·d² — по часовой (rot > 0)
+    const double I = p.mBeam * p.d * p.d;
+    runScene(meta, w, 0.5);
+    const auto rot = meta.rotations(w.bodies(), 0.5);
+    CHECK(rot[0] == doctest::Approx(0.5 * Mcw / I * 0.25 * 180.0 /
+                                    std::numbers::pi).epsilon(0.02));
+    CHECK(rot[0] > 0.0); // по часовой стрелке — плюс
+}
+
+TEST_CASE("Статика: правило моментов — рычаг и m₁d₁ = m₂d₂") {
+    using namespace phys;
+    // Уравновешен: ΣM = 0, θ₀ сохраняется (безразличное равновесие).
+    {
+        scenes::LeverParams p; // 3·1.6 = 4.8 ≠ 2.4 — сначала балансируем
+        p.m2 = 4.0; p.d2 = 1.2; // 4·1.2 = 4.8 = 3·1.6
+        World w;
+        auto meta = scenes::buildLever(w, p);
+        runScene(meta, w, 1.0);
+        const auto rot = meta.rotations(w.bodies(), 1.0);
+        CHECK(rot[0] == doctest::Approx(p.theta0Deg).epsilon(0.02));
+        const auto M = meta.momentValues(w.bodies(), 1.0);
+        CHECK(std::abs(M[0] + M[1]) < 0.05 * std::abs(M[0])); // ΣM ≈ 0
+    }
+    // Не уравновешен (m₁d₁ > m₂d₂): M₁ < 0 (против часовой), левый конец
+    // тонет: θ → −90°, рычаг зависает тяжёлым концом вниз.
+    {
+        scenes::LeverParams p; // 3·1.6 = 4.8 > 2·1.2 = 2.4
+        World w;
+        auto meta = scenes::buildLever(w, p);
+        const auto M0 = meta.momentValues(w.bodies(), 0.0);
+        CHECK(M0[0] < 0.0); // левый груз — против часовой (минус)
+        CHECK(M0[1] > 0.0); // правый — по часовой (плюс)
+        runScene(meta, w, meta.duration > 0.0 ? meta.duration : 12.0);
+        const auto rot = meta.rotations(w.bodies(),
+                                        meta.duration > 0.0 ? meta.duration
+                                                           : 12.0);
+        CHECK(rot[0] == doctest::Approx(-90.0).epsilon(0.06));
+    }
+}
+
+TEST_CASE("Статика: неподвижный блок — F = mg, выигрыша нет") {
+    using namespace phys;
+    const double g = 9.81;
+    // Равновесие: F = mg — груз неподвижен.
+    {
+        scenes::FixedPulleyParams p;
+        World w;
+        auto meta = scenes::buildFixedPulley(w, p);
+        const Vec2 p0 = w.bodies()[0].pos;
+        runScene(meta, w, 1.0);
+        CHECK(w.bodies()[0].pos.x == doctest::Approx(p0.x).epsilon(1e-6));
+        CHECK(w.bodies()[0].pos.y == doctest::Approx(p0.y).epsilon(1e-6));
+        // Каталог сил: T = F = mg на грузе, N = 2T на оси
+        const auto F = meta.forceValues(w.bodies(), 0.0);
+        CHECK(F[1].y == doctest::Approx(p.m * g).epsilon(1e-9)); // T = mg
+        CHECK(F[3].y == doctest::Approx(2.0 * p.m * g).epsilon(1e-9)); // N
+    }
+    // F ≠ mg: a = (F − mg)/m, рука зеркальна грузу (трос нерастяжим).
+    {
+        scenes::FixedPulleyParams p;
+        p.F = 25.0;
+        World w;
+        auto meta = scenes::buildFixedPulley(w, p);
+        const double y0 = w.bodies()[0].pos.y;
+        const double yHand0 = w.bodies()[2].pos.y;
+        runScene(meta, w, 0.5);
+        const double a = (p.F - p.m * g) / p.m;
+        CHECK(w.bodies()[0].pos.y ==
+              doctest::Approx(y0 + 0.5 * a * 0.25).epsilon(0.02));
+        CHECK(w.bodies()[2].pos.y ==
+              doctest::Approx(yHand0 - 0.5 * a * 0.25).epsilon(0.02));
+    }
+}
+
+TEST_CASE("Статика: подвижный блок — F = mg/2, рука идёт вдвое дальше") {
+    using namespace phys;
+    const double g = 9.81;
+    // Равновесие при F = mg/2: блок неподвижен.
+    {
+        scenes::MovablePulleyParams p;
+        p.F = p.m * g / 2.0;
+        World w;
+        auto meta = scenes::buildMovablePulley(w, p);
+        const Vec2 p0 = w.bodies()[0].pos;
+        runScene(meta, w, 1.0);
+        CHECK(w.bodies()[0].pos.y == doctest::Approx(p0.y).epsilon(1e-6));
+    }
+    // Движение: a = (2F − mg)/m; рука вверх ровно на 2Δ (золотое правило).
+    {
+        scenes::MovablePulleyParams p;
+        World w;
+        auto meta = scenes::buildMovablePulley(w, p);
+        const double yB0 = w.bodies()[0].pos.y;
+        const double yH0 = w.bodies()[2].pos.y;
+        runScene(meta, w, 0.8);
+        const double dB = w.bodies()[0].pos.y - yB0;
+        const double dH = w.bodies()[2].pos.y - yH0;
+        const double a = (2.0 * p.F - p.m * g) / p.m;
+        CHECK(dB == doctest::Approx(0.5 * a * 0.64).epsilon(0.02));
+        CHECK(dH == doctest::Approx(2.0 * dB).epsilon(0.02)); // 2h!
+    }
+}
+
+TEST_CASE("Статика: наклонная — F = mg·sinα держит, золотое правило F·L = mg·h") {
+    using namespace phys;
+    const double g = 9.81;
+    // Равновесие: брусок неподвижен, F = mg·sinα.
+    {
+        scenes::InclineHoldParams p;
+        World w;
+        auto meta = scenes::buildInclineHold(w, p);
+        CHECK(p.F == doctest::Approx(p.m * g * 0.5).epsilon(1e-9)); // α=30°
+        const Vec2 p0 = w.bodies()[0].pos;
+        runScene(meta, w, 1.0);
+        CHECK(w.bodies()[0].pos.x == doctest::Approx(p0.x).epsilon(1e-6));
+        CHECK(w.bodies()[0].pos.y == doctest::Approx(p0.y).epsilon(1e-6));
+    }
+    // F = 0: скользит вниз с a = g·sinα; выигрыш в силе = 1/sinα = 2×.
+    {
+        scenes::InclineHoldParams p;
+        p.F = 0.0;
+        World w;
+        auto meta = scenes::buildInclineHold(w, p);
+        const Vec2 tHat{std::cos(std::numbers::pi / 6.0),
+                        std::sin(std::numbers::pi / 6.0)};
+        const double s0 = w.bodies()[0].pos.dot(tHat);
+        runScene(meta, w, 0.5);
+        const double a = g * 0.5;
+        CHECK(w.bodies()[0].pos.dot(tHat) ==
+              doctest::Approx(s0 - 0.5 * a * 0.25).epsilon(0.02));
+    }
+}
+
+TEST_CASE("Статика: центр тяжести двух тел — l₁/l₂ = m₂/m₁, ЦТ под подвесом") {
+    using namespace phys;
+    // Отношение плеч от ЦТ: l₁/l₂ = m₂/m₁ = 1/3.
+    {
+        scenes::ComBeamParams p; // m₁=3, m₂=1, L=4 → u_ЦТ = −1
+        World w;
+        auto meta = scenes::buildComBeam(w, p);
+        meta.stepHook(w, 0.0); // позиции кадра 0 расставляет stepHook
+        const auto& b1 = w.bodies()[1].pos; // груз 1 (на нити под u = −2)
+        const auto& b2 = w.bodies()[2].pos; // груз 2 (на нити под u = +2)
+        const auto& cm = w.bodies()[3].pos; // ЦТ: u = −1
+        // Грузы висят на нитях ПОД стержнем: плечи — ПРОЕКЦИИ на ось
+        // стержня (горизонталь при θ₀ → 0), не 2D-дистанции.
+        const double l1 = std::abs(b1.x - cm.x), l2 = std::abs(b2.x - cm.x);
+        CHECK(l1 / l2 == doctest::Approx(p.m2 / p.m1).epsilon(0.01));
+    }
+    // Подвес не в ЦТ: стержень поворачивается ЦТ ПОД точку подвеса
+    // (m₁ = 3 слева: ЦТ слева → левый конец вниз, θ → −90°).
+    {
+        scenes::ComBeamParams p;
+        World w;
+        auto meta = scenes::buildComBeam(w, p);
+        runScene(meta, w, meta.duration > 0.0 ? meta.duration : 12.0);
+        const double tEnd = meta.duration > 0.0 ? meta.duration : 12.0;
+        const auto rot = meta.rotations(w.bodies(), tEnd);
+        CHECK(rot[0] == doctest::Approx(-90.0).epsilon(0.08));
+        // ЦТ — под точкой подвеса (ось x = 0)
+        CHECK(std::abs(w.bodies()[3].pos.x) < 0.06);
+    }
+}
+
+TEST_CASE("Статика: ЦТ пластины — отрицательные массы и полукольцо 2R/π") {
+    using namespace phys;
+    // Квадрат с вырезом: ЦТ методом отрицательных масс.
+    {
+        scenes::ComPlateParams p; // w=4, вырез 2×2 в правом верхнем углу
+        World w;
+        auto meta = scenes::buildComPlate(w, p);
+        meta.stepHook(w, 0.0); // позиции кадра 0 расставляет stepHook
+        const double m1 = p.rho * p.w * p.w, m2 = p.rho * p.cut * p.cut;
+        const double xCt = (m1 * p.w / 2.0 - m2 * (p.w - p.cut / 2.0)) /
+                           (m1 - m2);
+        const double yCt = (m1 * (-p.w / 2.0) - m2 * (-p.cut / 2.0)) /
+                           (m1 - m2);
+        const double c = std::cos(p.theta0Deg * std::numbers::pi / 180.0);
+        const double s = std::sin(p.theta0Deg * std::numbers::pi / 180.0);
+        CHECK(w.bodies()[1].pos.x ==
+              doctest::Approx(xCt * c + yCt * s).epsilon(0.01));
+        CHECK(w.bodies()[1].pos.y ==
+              doctest::Approx(4.2 + (-xCt * s + yCt * c)).epsilon(0.01));
+        // И качается до ЦТ под штырём
+        runScene(meta, w, meta.duration > 0.0 ? meta.duration : 12.0);
+        CHECK(std::abs(w.bodies()[1].pos.x) < 0.06);
+        CHECK(w.bodies()[1].pos.y < 4.2); // ЦТ ниже штыря
+    }
+    // Полукольцо: ЦТ на 4(R³−r³)/(3π(R²−r²)) от центра — вне материала.
+    {
+        scenes::ComPlateParams p;
+        p.kind = 1; // R = 2, толщина 0.3R → r = 1.4
+        World w;
+        auto meta = scenes::buildComPlate(w, p);
+        const double r = p.R - 0.3 * p.R;
+        const double yC = 4.0 / (3.0 * std::numbers::pi) *
+                          (p.R * p.R * p.R - r * r * r) /
+                          (p.R * p.R - r * r);
+        CHECK(yC < 2.0 * p.R / std::numbers::pi + 1e-9); // тонкое: 2R/π
+        // тело ЦТ стартует на (R, poleY + yC) при θ₀ = 0... нет: при θ₀
+        // поворот уже применён — сравним при θ₀ = 0.
+        World w0;
+        scenes::ComPlateParams p0 = p;
+        p0.theta0Deg = 0.0;
+        auto meta0 = scenes::buildComPlate(w0, p0);
+        CHECK(w0.bodies()[1].pos.x == doctest::Approx(p.R).epsilon(0.01));
+        CHECK(w0.bodies()[1].pos.y == doctest::Approx(4.2 + yC).epsilon(0.01));
+    }
+}
+
+TEST_CASE("Статика: грузы на нитях — рычаг и ЦТ системы (отвес под балкой)") {
+    using namespace phys;
+    const double hang = 0.85;
+    // Рычаг: грузы — отвесно ПОД точками подвеса на балке.
+    {
+        scenes::LeverParams p; // θ₀ = 8°
+        World w;
+        auto meta = scenes::buildLever(w, p);
+        meta.stepHook(w, 0.0);
+        const double th = p.theta0Deg * std::numbers::pi / 180.0;
+        // точка подвеса на балке: pivot + ax·(∓d), груз — на hang ниже
+        const double y1 = 2.8 + (-p.d1) * (-std::sin(th)); // pivotY + u·ax.y
+        const double y2 = 2.8 + p.d2 * (-std::sin(th));
+        CHECK(w.bodies()[1].pos.y == doctest::Approx(y1 - hang).epsilon(1e-9));
+        CHECK(w.bodies()[2].pos.y == doctest::Approx(y2 - hang).epsilon(1e-9));
+        // нити вертикальны: x груза = x точки подвеса на балке
+        CHECK(w.bodies()[1].pos.x ==
+              doctest::Approx(-p.d1 * std::cos(th)).epsilon(1e-9));
+        CHECK(w.bodies()[2].pos.x ==
+              doctest::Approx(p.d2 * std::cos(th)).epsilon(1e-9));
+        // моменты НЕ изменились: M₁ < 0 (против час.), M₂ > 0
+        const auto M = meta.momentValues(w.bodies(), 0.0);
+        CHECK(M[0] < 0.0);
+        CHECK(M[1] > 0.0);
+    }
+    // ЦТ системы тел: грузы под стержнем, ЦТ — НА стержне.
+    {
+        scenes::ComBeamParams p;
+        World w;
+        auto meta = scenes::buildComBeam(w, p);
+        meta.stepHook(w, 0.0);
+        const double th = p.theta0Deg * std::numbers::pi / 180.0;
+        const double uL = -p.L / 2.0 - p.pivotOff, uR = p.L / 2.0 - p.pivotOff;
+        CHECK(w.bodies()[1].pos.y ==
+              doctest::Approx(3.4 + uL * (-std::sin(th)) - hang).epsilon(1e-9));
+        CHECK(w.bodies()[3].pos.y > w.bodies()[1].pos.y); // ЦТ выше грузов
+    }
+}
+
+TEST_CASE("Статика: ломаный стержень — ЦТ двух звеньев, ЦТ под подвесом") {
+    using namespace phys;
+    scenes::BentRodParams p; // l₁ = 2, l₂ = 1.4, β = 90°, ρ = 1
+    p.theta0Deg = 0.0;       // геометрия ЦТ — без начального поворота
+    World w;
+    auto meta = scenes::buildBentRod(w, p);
+    meta.stepHook(w, 0.0);
+    // ЦТ: подвес в СЕРЕДИНЕ звена 1 → звено 1 — (0, 0), звено 2
+    // (вверх от стыка x = l₁/2) — (1, 0.7); m = ρl
+    const double m1 = p.rho * p.l1, m2 = p.rho * p.l2;
+    const double xCt = (m2 * p.l1 / 2.0) / (m1 + m2);
+    const double yCt = (m2 * p.l2 / 2.0) / (m1 + m2);
+    CHECK(w.bodies()[2].pos.x == doctest::Approx(xCt).epsilon(1e-9));
+    CHECK(w.bodies()[2].pos.y == doctest::Approx(3.6 + yCt).epsilon(1e-9));
+    // Момент инерции: численно по обоим звеньям против формулы
+    // I = m₁l₁²/12 (ось в середине звена 1) + m₂(l₂²/12 + d²),
+    // d = |ЦТ₂ − подвес|.
+    const double d2 = std::hypot(p.l1 / 2.0, p.l2 / 2.0);
+    const double I = m1 * p.l1 * p.l1 / 12.0 +
+                     m2 * (p.l2 * p.l2 / 12.0 + d2 * d2);
+    double Inum = 0.0;
+    const int N = 200000;
+    for (int k = 0; k < N; ++k) { // звено 1: подвес в его середине
+        const double s = (k + 0.5) * p.l1 / N - p.l1 / 2.0;
+        Inum += p.rho * (p.l1 / N) * (s * s);
+    }
+    for (int k = 0; k < N; ++k) { // звено 2: от стыка (x = l₁/2) вверх
+        const double s = (k + 0.5) * p.l2 / N;
+        Inum += p.rho * (p.l2 / N) *
+                ((p.l1 / 2.0) * (p.l1 / 2.0) + s * s);
+    }
+    CHECK(Inum == doctest::Approx(I).epsilon(0.01));
+    // Моменты звеньев: M₁ + M₂ = полный момент; подвес в середине
+    // звена 1 → звено 1 УРАВНОВЕШЕНО (M₁ = 0), весь момент — звено 2.
+    const auto M = meta.momentValues(w.bodies(), 0.0);
+    CHECK(M[0] == doctest::Approx(0.0).epsilon(0.01));
+    CHECK(M[1] > 0.0);
+    const double th0 = p.theta0Deg * std::numbers::pi / 180.0;
+    CHECK(M[0] + M[1] ==
+          doctest::Approx(9.81 * (m1 + m2) *
+                          (xCt * std::cos(th0) + yCt * std::sin(th0)))
+              .epsilon(0.01));
+    // Успокоение: ЦТ — строго ПОД точкой подвеса (x ≈ 0, ниже оси).
+    runScene(meta, w, meta.duration > 0.0 ? meta.duration : 16.0);
+    CHECK(std::abs(w.bodies()[2].pos.x) < 0.06);
+    CHECK(w.bodies()[2].pos.y < 3.6);
+}
+
+TEST_CASE("Статика: Папп — цилиндр, конус и тор (V = S·2πρ)") {
+    using namespace phys;
+    // Прямоугольник w×h (бок на вертикальной оси): ρ = h/2, V = πh²w.
+    {
+        scenes::PappusParams p;
+        p.kind = 1;
+        World w;
+        auto meta = scenes::buildPappus(w, p);
+        CHECK(w.bodies()[0].pos.x ==
+              doctest::Approx(-p.h / 2.0).epsilon(1e-9));
+        CHECK(w.bodies()[0].pos.y == doctest::Approx(0.0).epsilon(1e-9));
+        const double S = p.w * p.h, rho = p.h / 2.0;
+        CHECK(S * 2.0 * std::numbers::pi * rho ==
+              doctest::Approx(std::numbers::pi * p.h * p.h * p.w)
+                  .epsilon(1e-12));
+    }
+    // Треугольник w×h (катет на оси): ρ = h/3, ЦТ y = −w/6, V = πh²w/3.
+    {
+        scenes::PappusParams p;
+        p.kind = 2;
+        World w;
+        auto meta = scenes::buildPappus(w, p);
+        CHECK(w.bodies()[0].pos.x == doctest::Approx(-p.h / 3.0).epsilon(1e-9));
+        CHECK(w.bodies()[0].pos.y == doctest::Approx(-p.w / 6.0).epsilon(1e-9));
+        const double S = p.w * p.h / 2.0, rho = p.h / 3.0;
+        CHECK(S * 2.0 * std::numbers::pi * rho ==
+              doctest::Approx(std::numbers::pi * p.h * p.h * p.w / 3.0)
+                  .epsilon(1e-12));
+    }
+    // Круг r слева от оси на расстоянии R (ось фигуру НЕ пересекает):
+    // ρ = R, V = 2π²Rr² — тор.
+    {
+        scenes::PappusParams p;
+        p.kind = 3;
+        World w;
+        auto meta = scenes::buildPappus(w, p);
+        CHECK(w.bodies()[0].pos.x == doctest::Approx(-p.R).epsilon(1e-9));
+        CHECK(w.bodies()[0].pos.y == doctest::Approx(0.0).epsilon(1e-9));
+        const double S = std::numbers::pi * p.r * p.r, rho = p.R;
+        CHECK(S * 2.0 * std::numbers::pi * rho ==
+              doctest::Approx(2.0 * std::numbers::pi * std::numbers::pi *
+                              p.R * p.r * p.r).epsilon(1e-12));
+    }
+}
+
+TEST_CASE("Статика: теорема Паппа — полукруг заметает шар 4πR³/3") {
+    using namespace phys;
+    scenes::PappusParams p; // R = 2.5, полуоборот за T = 6
+    World w;
+    auto meta = scenes::buildPappus(w, p);
+    // ЦТ полукруга: ρ = 4R/(3π) — СЛЕВА от ВЕРТИКАЛЬНОЙ оси (сцена
+    // повёрнута на 90° против часовой: ось ↑, фигуры слева от оси)
+    const double rho = 4.0 * p.R / (3.0 * std::numbers::pi);
+    CHECK(w.bodies()[0].pos.x == doctest::Approx(-rho).epsilon(1e-9));
+    CHECK(w.bodies()[0].pos.y == doctest::Approx(0.0).epsilon(1e-9));
+    // Полуоборот за T: ψ = 180° — ЦТ перешёл НАПРАВО от оси (cos 180° = −1)
+    meta.stepHook(w, p.T);
+    auto rot = meta.rotations(w.bodies(), p.T);
+    CHECK(rot[1] == doctest::Approx(180.0).epsilon(0.01));
+    CHECK(w.bodies()[0].pos.x == doctest::Approx(rho).epsilon(0.01));
+    // Объём: V = S·L = (πR²/2)·(2πρ) = 4πR³/3 — объём шара
+    const double V = std::numbers::pi * p.R * p.R / 2.0 * 2.0 * std::numbers::pi * rho;
+    CHECK(V == doctest::Approx(4.0 / 3.0 * std::numbers::pi * p.R * p.R *
+                               p.R).epsilon(1e-9));
+    // Экспорт: в формулах темы есть V = 4πR³/3
+    World w2;
+    auto meta2 = scenes::buildPappus(w2, p);
+    bool hasV = false;
+    for (const auto& f : meta2.formulas)
+        if (f.formula.find("4πR³/3") != std::string::npos) hasV = true;
+    REQUIRE(hasV);
+}

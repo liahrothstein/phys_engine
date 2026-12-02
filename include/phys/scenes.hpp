@@ -32,6 +32,16 @@ struct BodyMeta {
     // Поворот бруска (°): брусок на наклонной плоскости лежит вдоль неё
     // (физика держит его параллельно плоскости — поворот постоянный).
     double rotDeg = 0.0;
+    // Статика — балка рычага (shape "beam"): плечи A (в минус местной
+    // оси) и B (в плюс, м) и толщина t (м). Поворот — ПО КАДРАМ (rotations
+    // ниже): рычаг вращается вокруг оси — pos тела = точка оси.
+    double beamA = 0.0, beamB = 0.0, beamT = 0.0;
+    // Статика — пластина (shape "plate"): контур в МЕСТНЫХ координатах
+    // (м), pos тела = полюс контура, поворот — по кадрам (rotations).
+    std::vector<Vec2> poly = {};
+    // Буква «O» у оси вращения тела (ось рычага, шкив, штырь, подвес,
+    // полюс Паппа) — как на чертеже в конспекте.
+    bool axisO = false;
 };
 
 // Стрелка силы у тела (динамика): подпись и цвет фиксированы на всю сцену,
@@ -58,6 +68,44 @@ struct ParamField {
 struct FormulaNote {
     std::string formula; // например "v = v₀ + at"
     std::string meaning; // «v — конечная скорость, м/с; …»
+};
+
+// Дуга момента силы (статика): вокруг оси тела body (точка оси вращения).
+// Знаки — ПРАВИЛО КОНСПЕКТА: по часовой стрелке — ПЛЮС, против — МИНУС.
+// Величина (Н·м, со знаком) — на каждый кадр (momentValues ниже).
+struct MomentVec {
+    int body = 0;
+    std::string label;    // подпись: "M₁", "M₂"
+    std::string color;    // hex
+};
+
+// Криволинейная дорожка (статика, три вида равновесия): парабола
+// y = y0 + s·k·x² (kind 0 — яма, s=+1: стенки вверх; kind 1 — горка,
+// s=−1: скат вниз; kind 2 — плоскость, k игнорируется) на отрезке
+// [x0, x1] + подпись вида равновесия у дорожки.
+struct TrackSpec {
+    int kind = 0;
+    double y0 = 0.0, k = 0.3, x0 = -4.5, x1 = 4.5;
+    std::string label;
+};
+
+// Плечо силы (статика): размерная линия ВДОЛЬ балки тела body от точки
+// from до to (местная ось балки, м) — d₁, d₂, l₁, l₂. Вращается вместе
+// с балкой (поворот из кадра). side — сторона отступа от балки.
+struct ArmDim {
+    int body = 0;
+    double from = 0.0, to = 1.0;
+    std::string label;
+    double side = 1.0;
+};
+
+// Груз на нити под балкой (статика): нить от точки балки body (местная
+// координата at вдоль оси балки, м — точка подвеса) вниз до тела to
+// (груз). Нить отвесна — груз висит ровно под точкой подвеса на балке.
+struct HangString {
+    int body = 0;   // балка (ось её вращения — тело pos)
+    double at = 0.0; // точка подвеса на оси балки, м
+    int to = 0;     // груз на нити
 };
 
 // Что рисовать поверх сцены (кроме тел и следов).
@@ -112,6 +160,27 @@ struct SceneMeta {
     // Стол (tableH > 0): линия столешницы на высоте tableH слева от x = 0
     // (на краю — блок/ось) + земля y = 0.
     double tableH = 0.0;
+    // Статика: потолок (ceilH > 0) — линия y = ceilH со штриховкой вверх
+    // (блоки: кронштейн шкива, подвес рычага).
+    double ceilH = 0.0;
+    // Статика: криволинейные дорожки (три вида равновесия).
+    std::vector<TrackSpec> tracks;
+    // Статика: стойка-треугольник ПОД осью балки (рычаг на опоре).
+    bool pedestal = false;
+    // Статика: плечи сил (размерные линии вдоль балки).
+    std::vector<ArmDim> armDims;
+    // Статика: линия действия силы + плечо-перпендикуляр от оси к линии
+    // (сцена «момент силы»): по первой силе каталога на её теле.
+    bool armPerp = false;
+    // Статика: грузы на НИТЯХ под балкой (правило моментов, ЦТ системы,
+    // ломаный стержень) — рисуются UI из hangStrings.
+    std::vector<HangString> hangStrings;
+    // Статика: рычажные направляющие ВМЕСТО осей x/y — стрелки у оси
+    // вращения O: СПРАВА от оси ВНИЗ, СЛЕВА — ВВЕРХ (положительные
+    // направления сил: обе дают момент ПО ЧАСОВОЙ «+»; обратные — «−»).
+    bool leverAxes = false;
+    // Статика: дуги моментов вокруг осей (знаки: по часовой — плюс).
+    std::vector<MomentVec> momentVecs;
     std::vector<ParamField> fields; // редактируемые параметры (форма UI)
     // Каталог стрелок сил сцены (динамика): подписи и цвета фиксированы,
     // значения — на каждый записанный кадр (Н, в осях мира).
@@ -141,6 +210,13 @@ struct SceneMeta {
     std::string velColor;
     std::function<std::vector<Vec2>(const std::vector<Body>&, double t)>
         forceValues;
+    // Статика: моменты каталога momentVecs на каждый кадр (Н·м, со знаком:
+    // по часовой — плюс) и повороты тел (°, по часовой — плюс, вокруг pos
+    // тела) для балок/пластин — пишутся в кадры экспортёром.
+    std::function<std::vector<double>(const std::vector<Body>&, double t)>
+        momentValues;
+    std::function<std::vector<double>(const std::vector<Body>&, double t)>
+        rotations;
     // Программные тела (лифт): вызывается прогоном перед каждым шагом —
     // сцена двигает кабину по расписанию, меняя pos/vel статичного тела.
     std::function<void(World&, double t)> stepHook;
@@ -161,6 +237,7 @@ inline std::vector<SectionInfo> sections() {
     return {
         {"kinematics", "Кинематика"},
         {"dynamics", "Динамика"},
+        {"statics", "Статика"},
         {"mechanics", "Механика"},
     };
 }
@@ -376,6 +453,151 @@ struct VertCircleParams {
     int link = 0;            // 0 — нить, 1 — стержень
 };
 
+// == Раздел «Статика» (равновесие, моменты, рычаги — по конспекту) ==
+
+// Три вида равновесия: шарики на дорожках (яма/горка/плоскость) выведены
+// из положения равновесия одним и тем же смещением x0: в яме возникает
+// возвращающая сила (устойчивое), на горке — уводящая (неустойчивое),
+// на плоскости силы вдоль дорожки нет (безразличное).
+struct EquilibriumParams {
+    double m = 1.0;          // кг — каждый шарик
+    double x0 = 1.6;         // м — смещение (вывод из равновесия)
+    double k = 0.35;         // 1/м — кривизна ямы/горки (y = y0 ± kx²)
+    double g = 9.81;         // м/с²
+    double duration = 0.0;   // с; 0 = авто (период колебаний в яме)
+};
+
+// Равновесие сил (ΣF = 0): шар на двух наклонных пружинах. Растянутые
+// пружины тянут под углами, сумма T₁ + T₂ + mg = 0; смещённый шар
+// возвращается и затухает — равновесие устойчивое.
+struct ForceBalanceParams {
+    double m = 2.0;          // кг
+    double k1 = 40.0;       // Н/м — левая пружина
+    double k2 = 40.0;       // Н/м — правая пружина
+    double spread = 2.4;    // м — половина базы якорей
+    double H = 3.0;         // м — высота якорей над равновесием
+    double x0 = 0.8;         // м — начальное смещение (вывод из равновесия)
+    double g = 9.81;         // м/с²
+    double duration = 0.0;   // с; 0 = авто (несколько периодов)
+};
+
+// Момент силы: сила F приложена к рычагу на расстоянии d от оси под
+// углом β к балке (90° — перпендикуляр, максимальное плечо d). Плечо —
+// перпендикуляр от оси к линии действия силы; M = ±F·d·sinβ (по часовой
+// стрелке — плюс). Рычаг раскручивается: ε = M/I.
+struct MomentParams {
+    double F = 10.0;        // Н — приложенная сила
+    double d = 1.6;         // м — расстояние от оси до точки приложения
+    double betaDeg = -90.0;  // ° — угол силы к балке (−90 — по часовой, M>0)
+    double mBeam = 2.0;     // кг — масса рычага (масштаб инерции)
+    double duration = 0.0;   // с; 0 = авто (разгон до оборота)
+};
+
+// Правило моментов (рычаг): грузы m₁ и m₂ на плечах d₁ (в минус) и d₂
+// (в плюс). M₁ = −m₁g·d₁·cosθ (против часовой), M₂ = +m₂g·d₂·cosθ; при
+// m₁d₁ = m₂d₂ — ΣM = 0, рычаг в равновесии, иначе поворачивается в
+// сторону большего по модулю момента и зависает тяжёлым концом вниз.
+struct LeverParams {
+    double m1 = 3.0;         // кг — левый груз
+    double m2 = 2.0;         // кг — правый груз
+    double d1 = 1.6;         // м — левое плечо
+    double d2 = 1.2;         // м — правое плечо
+    double theta0Deg = 8.0;  // ° — начальный наклон (толчок)
+    double g = 9.81;         // м/с²
+    double duration = 0.0;   // с; 0 = авто (успокоение)
+};
+
+// Неподвижный блок: груз на одной ветви троса, силу F тянут за другую.
+// Блок лишь меняет НАПРАВЛЕНИЕ силы: равновесие при F = mg (выигрыша нет).
+// F ≠ mg — груз идёт вверх/вниз с a = (F − mg)/m.
+struct FixedPulleyParams {
+    double m = 2.0;          // кг — груз
+    double F = 19.62;        // Н — сила на свободном конце (mg = 19.62)
+    double g = 9.81;         // м/с²
+    double duration = 0.0;   // с; 0 = авто
+};
+
+// Подвижный блок: груз на оси блока, трос двумя ветвями держит его —
+// равновесие при F = mg/2 (выигрыш в силе ×2), но конец троса уходит
+// ВДВОЕ дальше груза (золотое правило механики).
+struct MovablePulleyParams {
+    double m = 3.0;          // кг — груз на оси блока
+    double F = 16.0;        // Н — сила на свободном конце (mg/2 = 14.7)
+    double g = 9.81;         // м/с²
+    double duration = 0.0;   // с; 0 = авто
+};
+
+// Наклонная плоскость (простой механизм): брусок удерживается силой F
+// вдоль плоскости; F = mg·sinα << mg — выигрыш в силе, проигрыш в пути
+// L = h/sinα (золотое правило: F·L = mg·h). F < mg·sinα — скользит вниз.
+struct InclineHoldParams {
+    double angleDeg = 30.0;  // ° — угол плоскости к горизонту
+    double m = 2.0;          // кг
+    double F = 9.81;         // Н — удерживающая сила вдоль плоскости
+    double g = 9.81;         // м/с²
+    double duration = 0.0;   // с; 0 = авто
+};
+
+// Центр тяжести системы тел: два груза на лёгком стержне, подвес в
+// точке на смещении pivotOff от центра стержня. ЦТ системы делит стержень
+// в отношении l₁/l₂ = m₂/m₁; подвес в ЦТ — равновесие при любом угле
+// (безразличное), иначе стержень поворачивается ЦТ под точку подвеса.
+struct ComBeamParams {
+    double m1 = 3.0;         // кг — левый груз
+    double m2 = 1.0;         // кг — правый груз
+    double L = 4.0;          // м — длина стержня (грузы на концах)
+    double pivotOff = 0.6;   // м — смещение подвеса от ЦТ (в плюс к m₂)
+    double theta0Deg = 10.0; // ° — начальный толчок
+    double g = 9.81;         // м/с²
+    double duration = 0.0;   // с; 0 = авто
+};
+
+// Центр тяжести пластины: kind 0 — прямоугольная пластина с квадратным
+// вырезом (метод отрицательных масс: ЦТ = (m₁x₁ − m₂x₂)/(m₁ − m₂));
+// kind 1 — полукольцо (ЦТ на 2R/π от центра — ВНЕ материала дуги).
+// Пластина на штыре: качается и поворачивается ЦТ под точку подвеса.
+struct ComPlateParams {
+    int kind = 0;            // 0 — пластина с вырезом, 1 — полукольцо
+    double R = 2.0;          // м — полукольцо: радиус дуги
+    double w = 4.0;          // м — пластина: сторона квадрата
+    double cut = 2.0;        // м — сторона выреза (правый верхний угол)
+    double rho = 1.0;        // кг/м² — поверхностная плотность
+    double theta0Deg = 14.0; // ° — начальный толчок
+    double g = 9.81;         // м/с²
+    double duration = 0.0;   // с; 0 = авто
+};
+
+// Теорема Паппа: плоская фигура вращается вокруг лежащей в её плоскости
+// оси и заметает тело вращения: V = S·L (S — площадь, L = 2πρ — путь
+// ЦТ). kind 0 — полукруг → шар (V = 4πR³/3); 1 — прямоугольник w×h
+// (низ на оси) → цилиндр (V = πh²w); 2 — треугольник w×h (катет на
+// оси) → конус (V = πh²w/3); 3 — круг радиуса r, центр на высоте R
+// (ось фигуру НЕ пересекает) → тор (V = 2π²Rr²). Вращение равномерное.
+struct PappusParams {
+    int kind = 0;            // 0 полукруг/шар, 1 прямоуг./цилиндр,
+                             // 2 треуг./конус, 3 круг/тор
+    double R = 2.5;          // м — полукруг: радиус; тор: радиус оси ЦТ
+    double w = 2.4;          // м — прямоугольник/треугольник: основание
+    double h = 1.6;          // м — прямоугольник/треугольник: высота
+    double r = 0.8;          // м — тор: радиус круга (трубы)
+    double T = 6.0;          // с — время полуоборота (заметания)
+};
+
+// ЦТ ломаного стержня: два однородных звена l₁ (от подвеса) и l₂ под
+// углом излома β между ними (β = 180° — прямой стержень, 90° — Г-образный).
+// ЦТ — по звеньям (каждое однородное — ЦТ в середине) как ЦТ системы
+// тел; подвешенный за конец стержень поворачивается ЦТ под точку
+// подвеса. θ₀ — начальный угол первого звена к горизонтали (по часовой +).
+struct BentRodParams {
+    double l1 = 2.0;          // м — первое звено (от подвеса)
+    double l2 = 1.4;          // м — второе звено (под углом β к первому)
+    double bendDeg = 90.0;    // ° — угол излома между звеньями
+    double rho = 1.0;         // кг/м — погонная плотность (оба звена)
+    double theta0Deg = 20.0;  // ° — начальный толчок
+    double g = 9.81;          // м/с²
+    double duration = 0.0;    // с; 0 = авто
+};
+
 // == Раздел «Механика» (демо движка) ==
 
 // Двойная звезда: vFactor — множитель к круговой скорости (1 = круговая
@@ -434,6 +656,17 @@ VertCircleParams makeVertCircleParams(const std::map<std::string, double>& in);
 StarsParams makeStarsParams(const std::map<std::string, double>& in);
 OscParams makeOscParams(const std::map<std::string, double>& in);
 BalParams makeBalParams(const std::map<std::string, double>& in);
+EquilibriumParams makeEquilibriumParams(const std::map<std::string, double>& in);
+ForceBalanceParams makeForceBalanceParams(const std::map<std::string, double>& in);
+MomentParams makeMomentParams(const std::map<std::string, double>& in);
+LeverParams makeLeverParams(const std::map<std::string, double>& in);
+FixedPulleyParams makeFixedPulleyParams(const std::map<std::string, double>& in);
+MovablePulleyParams makeMovablePulleyParams(const std::map<std::string, double>& in);
+InclineHoldParams makeInclineHoldParams(const std::map<std::string, double>& in);
+ComBeamParams makeComBeamParams(const std::map<std::string, double>& in);
+ComPlateParams makeComPlateParams(const std::map<std::string, double>& in);
+PappusParams makePappusParams(const std::map<std::string, double>& in);
+BentRodParams makeBentRodParams(const std::map<std::string, double>& in);
 
 // Сборки сцен: настраивают World и возвращают мета-описание с фактическими
 // значениями параметров (диапазоны полей формы — здесь же).
@@ -462,6 +695,17 @@ SceneMeta buildVertCircle(World& w, const VertCircleParams& p = {});
 SceneMeta buildBinaryStars(World& w, const StarsParams& p = {});
 SceneMeta buildOscillator(World& w, const OscParams& p = {});
 SceneMeta buildBallistics(World& w, const BalParams& p = {});
+SceneMeta buildEquilibrium(World& w, const EquilibriumParams& p = {});
+SceneMeta buildForceBalance(World& w, const ForceBalanceParams& p = {});
+SceneMeta buildMoment(World& w, const MomentParams& p = {});
+SceneMeta buildLever(World& w, const LeverParams& p = {});
+SceneMeta buildFixedPulley(World& w, const FixedPulleyParams& p = {});
+SceneMeta buildMovablePulley(World& w, const MovablePulleyParams& p = {});
+SceneMeta buildInclineHold(World& w, const InclineHoldParams& p = {});
+SceneMeta buildComBeam(World& w, const ComBeamParams& p = {});
+SceneMeta buildComPlate(World& w, const ComPlateParams& p = {});
+SceneMeta buildPappus(World& w, const PappusParams& p = {});
+SceneMeta buildBentRod(World& w, const BentRodParams& p = {});
 
 // Точка входа CLI и сервера: собрать сцену по идентификатору с параметрами
 // формы. false — сцена неизвестна.
@@ -478,6 +722,10 @@ inline std::vector<std::string> sceneIds() {
         "net_force", "third_law", "hooke", "friction", "incline", "stack",
         "atwood", "elevator", "gravitation", "orbit", "car_turn",
         "vert_circle",
+        // Статика
+        "equilibrium", "force_balance", "moment", "levers", "fixed_pulley",
+        "movable_pulley", "incline_hold", "com_beam", "com_plate",
+        "bent_rod", "pappus",
         // Механика
         "stars", "oscillator", "ballistics",
     };

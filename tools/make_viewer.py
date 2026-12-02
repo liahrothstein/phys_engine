@@ -21,34 +21,46 @@ from pathlib import Path
 
 
 def pack_scene(data: dict) -> dict:
-    """Кадры [[t,[[x,y,vx,vy],...],E],...] → мета + Float32-буферы."""
+    """Кадры [[t,[[x,y,vx,vy,rot?],...],E,moments?],...] → мета + буферы."""
     frames = data["frames"]
     n = len(frames)
     nb = len(frames[0][1]) if n else 0
+    # Статика: поворот тел — 5-й элемент тела (по часовой — плюс, °).
+    has_rot = nb > 0 and len(frames[0][1][0]) > 4
 
     times = [f[0] for f in frames]
     energies = [f[2] for f in frames]
 
-    # Позиции/скорости: [frame][body][4] → плоский массив.
+    # Позиции/скорости (+поворот): [frame][body][stride] → плоский массив.
     # «Ленивая статика»: пишем смещение тела один раз, только если оно
     # ДЕЙСТВИТЕЛЬНО не двигается за прогон (кабина лифта — статичное
     # тело, но едет по программе — её пишем в каждом кадре).
+    stride = 5 if has_rot else 4
     static = [bool(b.get("isStatic")) for b in data["bodies"]]
     for bi in range(nb):
         if not static[bi]:
             continue
-        x0, y0 = frames[0][1][bi][0], frames[0][1][bi][1]
+        b0 = frames[0][1][bi]
+        x0, y0 = b0[0], b0[1]
+        # Балка рычага: ПОЗИЦИЯ оси фиксирована, но ПОВОРОТ меняется —
+        # без проверки rot плеер замораживал рычаг в начальном угле.
+        r0 = b0[4] if len(b0) > 4 else None
         for fr in frames:
-            if abs(fr[1][bi][0] - x0) > 1e-9 or abs(fr[1][bi][1] - y0) > 1e-9:
+            b = fr[1][bi]
+            if abs(b[0] - x0) > 1e-9 or abs(b[1] - y0) > 1e-9:
                 static[bi] = False
                 break
-    flat = [0.0] * (n * nb * 4)
+            if r0 is not None and (len(b) <= 4 or abs(b[4] - r0) > 1e-9):
+                static[bi] = False
+                break
+    flat = [0.0] * (n * nb * stride)
     for fi, fr in enumerate(frames):
         for bi, body in enumerate(fr[1]):
             if static[bi] and fi > 0:
                 continue  # координаты якоря уже в кадре 0
-            off = (fi * nb + bi) * 4
-            flat[off:off + 4] = body
+            off = (fi * nb + bi) * stride
+            vals = body[:stride]
+            flat[off:off + stride] = vals + [0.0] * (stride - len(vals))
 
     # Векторы сил (динамика): fr[3] = [[dx,dy],...] → плоский буфер
     # [frame][vec][2] по каталогу forceVecs.
@@ -62,6 +74,18 @@ def pack_scene(data: dict) -> dict:
                 off = (fi * nf + vi) * 2
                 if vi < len(vals):
                     forces[off:off + 2] = vals[vi]
+
+    # Моменты (статика): fr[4] = [m1, ...] по каталогу momentVecs
+    # (Н·м, со знаком: по часовой — плюс).
+    moment_vecs = data.get("momentVecs", [])
+    nm = len(moment_vecs)
+    moments = [0.0] * (n * nm)
+    if nm:
+        for fi, fr in enumerate(frames):
+            vals = fr[4] if len(fr) > 4 else []
+            for mi in range(nm):
+                if mi < len(vals):
+                    moments[fi * nm + mi] = vals[mi]
 
     def b64(arr):
         return base64.b64encode(struct.pack(f"<{len(arr)}f", *arr)).decode()
@@ -114,14 +138,25 @@ def pack_scene(data: dict) -> dict:
         "pathDimBody2": int(data.get("pathDimBody2", -1)),
         "forceVecs": force_vecs,
         "bodies": data["bodies"],
+        # Статика: мебель и каталоги сцен статики
+        "ceilH": data.get("ceilH", 0),
+        "pedestal": bool(data.get("pedestal", False)),
+        "armPerp": bool(data.get("armPerp", False)),
+        "leverAxes": bool(data.get("leverAxes", False)),
+        "hangStrings": data.get("hangStrings", []),
+        "tracks": data.get("tracks", []),
+        "armDims": data.get("armDims", []),
+        "momentVecs": moment_vecs,
         **river,
         "nFrames": n,
         "times": b64(times),
         "energies": b64(energies),
         "coords": b64(flat),
         "staticMask": static,
+        "hasRot": has_rot,
         "E0": data["E0"],
         **({"forces": b64(forces)} if nf else {}),
+        **({"moments": b64(moments)} if nm else {}),
     }
 
 
@@ -141,16 +176,21 @@ function makeScene(raw) {
   const times = decodeF32(raw.times), energies = decodeF32(raw.energies);
   const coords = decodeF32(raw.coords);
   const forcesArr = raw.forces ? decodeF32(raw.forces) : null;
+  const momentsArr = raw.moments ? decodeF32(raw.moments) : null;
   const nb = raw.bodies.length, n = raw.nFrames, nf = (raw.forceVecs || []).length;
-  // Разворачиваем кадры: [[x,y,vx,vy]×nb]×n (статичные копируем из кадра 0).
-  // Силы — 4-й элемент кадра: [[dx,dy]×nf] (динамика).
+  const stride = raw.hasRot ? 5 : 4; // +rot (°, по часовой — плюс)
+  const nm = (raw.momentVecs || []).length;
+  // Разворачиваем кадры: [[x,y,vx,vy,rot?]×nb]×n (статичные копируем из
+  // кадра 0). Силы — 4-й элемент кадра, моменты (статика) — 5-й.
   const frames = [];
   for (let fi = 0; fi < n; fi++) {
     const bodies = [];
     for (let bi = 0; bi < nb; bi++) {
       const src = (raw.staticMask[bi] && fi > 0) ? 0 : fi;
-      const off = (src * nb + bi) * 4;
-      bodies.push([coords[off], coords[off+1], coords[off+2], coords[off+3]]);
+      const off = (src * nb + bi) * stride;
+      const b = [coords[off], coords[off+1], coords[off+2], coords[off+3]];
+      if (stride === 5) b.push(coords[off+4]);
+      bodies.push(b);
     }
     const frame = [times[fi], bodies, energies[fi]];
     if (nf) {
@@ -160,6 +200,14 @@ function makeScene(raw) {
         fvals.push([forcesArr[off], forcesArr[off + 1]]);
       }
       frame.push(fvals);
+    }
+    if (nm) {
+      // моменты — 5-й элемент кадра: если сил нет, пустой массив сил
+      // занимает слот 4 (frameState ждёт моменты именно на месте 5)
+      if (!nf) frame.push([]);
+      const mvals = [];
+      for (let mi = 0; mi < nm; mi++) mvals.push(momentsArr[fi * nm + mi]);
+      frame.push(mvals);
     }
     frames.push(frame);
   }
@@ -188,6 +236,14 @@ function makeScene(raw) {
     pathDimBody: raw.pathDimBody === undefined ? -1 : raw.pathDimBody,
     pathDimBody2: raw.pathDimBody2 === undefined ? -1 : raw.pathDimBody2,
     forceVecs: raw.forceVecs || [],
+    ceilH: raw.ceilH || 0,
+    pedestal: !!raw.pedestal,
+    armPerp: !!raw.armPerp,
+    leverAxes: !!raw.leverAxes,
+    hangStrings: raw.hangStrings || [],
+    tracks: raw.tracks || [],
+    armDims: raw.armDims || [],
+    momentVecs: raw.momentVecs || [],
     bodies: raw.bodies, frames, E0: raw.E0,
   };
 }

@@ -156,6 +156,59 @@ std::string exportSceneJson(const scenes::SceneMeta& meta, World& world,
     f += ",\n\"tableH\": ";
     std::snprintf(buf, sizeof(buf), "%.10g", meta.tableH);
     f += buf;
+    f += ",\n\"ceilH\": ";
+    std::snprintf(buf, sizeof(buf), "%.10g", meta.ceilH);
+    f += buf;
+    f += ",\n\"pedestal\": ";
+    f += meta.pedestal ? "true" : "false";
+    f += ",\n\"armPerp\": ";
+    f += meta.armPerp ? "true" : "false";
+    f += ",\n\"leverAxes\": ";
+    f += meta.leverAxes ? "true" : "false";
+    f += ",\n\"hangStrings\": [";
+    for (size_t i = 0; i < meta.hangStrings.size(); ++i) {
+        const auto& hs = meta.hangStrings[i];
+        std::snprintf(buf, sizeof(buf),
+                      "%s{\"body\": %d, \"at\": %.10g, \"to\": %d}",
+                      i ? "," : "", hs.body, hs.at, hs.to);
+        f += buf;
+    }
+    f += "]";
+    // Статика: дорожки (виды равновесия)
+    f += ",\n\"tracks\": [";
+    for (size_t i = 0; i < meta.tracks.size(); ++i) {
+        const auto& t = meta.tracks[i];
+        std::snprintf(buf, sizeof(buf),
+                      "%s{\"kind\": %d, \"y0\": %.10g, \"k\": %.10g, "
+                      "\"x0\": %.10g, \"x1\": %.10g, \"label\": \"%s\"}",
+                      i ? "," : "", t.kind, t.y0, t.k, t.x0, t.x1,
+                      esc(t.label).c_str());
+        f += buf;
+    }
+    f += "]";
+    // Статика: плечи сил (размерные линии вдоль балки)
+    f += ",\n\"armDims\": [";
+    for (size_t i = 0; i < meta.armDims.size(); ++i) {
+        const auto& a = meta.armDims[i];
+        std::snprintf(buf, sizeof(buf),
+                      "%s{\"body\": %d, \"from\": %.10g, \"to\": %.10g, "
+                      "\"side\": %.10g, \"label\": \"%s\"}",
+                      i ? "," : "", a.body, a.from, a.to, a.side,
+                      esc(a.label).c_str());
+        f += buf;
+    }
+    f += "]";
+    // Статика: дуги моментов (знаки: по часовой — плюс)
+    f += ",\n\"momentVecs\": [";
+    for (size_t i = 0; i < meta.momentVecs.size(); ++i) {
+        const auto& m = meta.momentVecs[i];
+        std::snprintf(buf, sizeof(buf),
+                      "%s{\"body\": %d, \"label\": \"%s\", \"color\": \"%s\"}",
+                      i ? "," : "", m.body, esc(m.label).c_str(),
+                      esc(m.color).c_str());
+        f += buf;
+    }
+    f += "]";
     f += ",\n\"forceParallelogram\": ";
     f += meta.forceParallelogram ? "true" : "false";
     f += ",\n\"axes\": ";
@@ -183,20 +236,39 @@ std::string exportSceneJson(const scenes::SceneMeta& meta, World& world,
     f += "],\n\"bodies\": [\n";
     for (size_t i = 0; i < meta.bodies.size(); ++i) {
         const auto& b = meta.bodies[i];
+        std::string bodyJson;
         std::snprintf(buf, sizeof(buf),
                       "  {\"label\": \"%s\", \"mass\": %.10g, \"radius\": %.10g, "
                       "\"isStatic\": %s, \"isJoint\": %s, "
                       "\"shape\": \"%s\", \"rotDeg\": %.10g, "
+                      "\"beamA\": %.10g, \"beamB\": %.10g, "
+                      "\"beamT\": %.10g, "
                       "\"color\": \"%s\", "
-                      "\"halo\": \"%s\", \"trail\": \"%s\"}%s\n",
+                      "\"halo\": \"%s\", \"trail\": \"%s\"",
                       esc(b.label).c_str(), b.mass, b.radius,
                       b.isStatic ? "true" : "false",
                       b.isJoint ? "true" : "false",
                       esc(b.shape).c_str(), b.rotDeg,
+                      b.beamA, b.beamB, b.beamT,
                       esc(b.color).c_str(),
-                      esc(b.halo).c_str(), esc(b.trail).c_str(),
-                      i + 1 < meta.bodies.size() ? "," : "");
-        f += buf;
+                      esc(b.halo).c_str(), esc(b.trail).c_str());
+        bodyJson = buf;
+        // Буква «O» у оси вращения тела (ось рычага, шкив, штырь)
+        if (b.axisO) bodyJson += ",\"axisO\": true";
+        // Пластина: контур в местных координатах (метры)
+        if (!b.poly.empty()) {
+            bodyJson += ",\"poly\": [";
+            for (size_t j = 0; j < b.poly.size(); ++j) {
+                std::snprintf(buf, sizeof(buf), "%s[%.10g,%.10g]",
+                              j ? "," : "", b.poly[j].x, b.poly[j].y);
+                bodyJson += buf;
+            }
+            bodyJson += "]";
+        }
+        bodyJson += "}";
+        f += bodyJson;
+        if (i + 1 < meta.bodies.size()) f += ",";
+        f += "\n";
     }
     f += "],\n\"fields\": [\n";
     for (size_t i = 0; i < meta.fields.size(); ++i) {
@@ -216,6 +288,8 @@ std::string exportSceneJson(const scenes::SceneMeta& meta, World& world,
     // Прогон: шаг как в PNG-демо, кадр каждые sampleEvery шагов.
     const int nBodies = static_cast<int>(world.bodies().size());
     const double E0 = meta.totalEnergy(world.bodies()); // энергия первого кадра
+    const bool withRot = static_cast<bool>(meta.rotations);
+    const bool withMoments = !meta.momentVecs.empty();
     long frameIdx = 0;
     double driftMax = 0.0;
 
@@ -223,6 +297,9 @@ std::string exportSceneJson(const scenes::SceneMeta& meta, World& world,
         if (frameIdx) f += ",\n";
         std::snprintf(buf, sizeof(buf), "[%.6f,[", tt);
         f += buf;
+        std::vector<double> rots;
+        if (withRot && meta.rotations)
+            rots = meta.rotations(world.bodies(), tt);
         for (int i = 0; i < nBodies; ++i) {
             const auto& b = world.bodies()[i];
             // Кадр приземления/причаливания: тело ниже земли рисуем на
@@ -239,6 +316,11 @@ std::string exportSceneJson(const scenes::SceneMeta& meta, World& world,
             pf(f, y); f += ",";
             pf(f, b.vel.x); f += ",";
             pf(f, b.vel.y);
+            // Статика: поворот тела (°, по часовой — плюс)
+            if (withRot) {
+                f += ",";
+                pf(f, i < static_cast<int>(rots.size()) ? rots[i] : 0.0);
+            }
             f += "]";
         }
         f += "],";
@@ -261,6 +343,19 @@ std::string exportSceneJson(const scenes::SceneMeta& meta, World& world,
                     f += "0,0";
                 }
                 f += "]";
+            }
+            f += "]";
+        }
+        // Статика: моменты каталога momentVecs (Н·м, +=по часовой)
+        if (withMoments) {
+            f += ",";
+            std::vector<double> mv;
+            if (meta.momentValues)
+                mv = meta.momentValues(world.bodies(), tt);
+            f += "[";
+            for (size_t i = 0; i < meta.momentVecs.size(); ++i) {
+                if (i) f += ",";
+                pf(f, i < mv.size() ? mv[i] : 0.0);
             }
             f += "]";
         }

@@ -37,6 +37,7 @@ LIB       = $(BUILD)/libphys.a
 CLI       = $(BIN)/physengine$(EXE)
 TESTS     = $(BUILD)/tests$(EXE)
 UI_HDR    = $(BUILD)/ui_html.hpp   # HTML UI, вшитый в бинарник сервера
+HDRS      = $(wildcard include/phys/*.hpp)  # ядро: правка → пересборка всего
 OUT       ?= output
 FPS       ?= 60
 
@@ -54,7 +55,7 @@ $(BIN):
 $(UI_HDR): tools/interactive.html | $(BUILD)
 	$(PY) tools/embed_html.py $< $@
 
-$(BUILD)/%.o: src/%.cpp $(UI_HDR) | $(BUILD)
+$(BUILD)/%.o: src/%.cpp $(UI_HDR) $(HDRS) | $(BUILD)
 	$(CXX) $(CXXFLAGS) $(INCLUDES) -I$(BUILD) -c $< -o $@
 
 $(LIB): $(SRC_CORE:src/%.cpp=$(BUILD)/%.o) | $(BUILD)
@@ -102,7 +103,9 @@ SCN_FILES = $(addprefix $(OUT)/rt/,$(addsuffix .json,$(SCENES)))
 SCENES = uniform avg_speed accel decel uturn free_fall horiz_throw \
 	net_force third_law hooke friction incline stack atwood elevator \
 	gravitation orbit car_turn vert_circle \
-         angled_throw river_crossing circular stars oscillator ballistics
+	equilibrium force_balance moment levers fixed_pulley movable_pulley \
+	incline_hold com_beam com_plate bent_rod pappus \
+	angled_throw river_crossing circular stars oscillator ballistics
 
 viewer: $(CLI)
 	@$(MKDIR) $(OUT)/rt
