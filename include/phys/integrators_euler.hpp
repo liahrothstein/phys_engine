@@ -1,4 +1,4 @@
-// physengine: интеграторы Эйлера (header-only).
+// phys_engine: интеграторы Эйлера (header-only).
 #include "phys/integrator.hpp"
 
 namespace phys {

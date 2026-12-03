@@ -1,4 +1,4 @@
-# physengine — Makefile
+# phys_engine — Makefile
 # Сборка: ядро (статическая библиотека) + CLI + тесты.
 # Зависимости: g++ >= 13 (C++20), make, python3 (генерация UI/плеера).
 # Опционально ffmpeg для MP4.
@@ -34,7 +34,7 @@ SRC_CLI   = src/main.cpp
 SRC_TESTS = $(wildcard tests/*.cpp)
 
 LIB       = $(BUILD)/libphys.a
-CLI       = $(BIN)/physengine$(EXE)
+CLI       = $(BIN)/phys_engine$(EXE)
 TESTS     = $(BUILD)/tests$(EXE)
 UI_HDR    = $(BUILD)/ui_html.hpp   # HTML UI, вшитый в бинарник сервера
 HDRS      = $(wildcard include/phys/*.hpp)  # ядро: правка → пересборка всего

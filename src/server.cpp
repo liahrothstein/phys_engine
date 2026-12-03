@@ -1,4 +1,4 @@
-// physengine: встроенный HTTP-сервер интерактивного UI (см. server.hpp).
+// phys_engine: встроенный HTTP-сервер интерактивного UI (см. server.hpp).
 // Сокеты BSD/Winsock2 без внешних зависимостей: один поток, соединения по
 // очереди — для локальной работы одного пользователя этого достаточно.
 #include "phys/server.hpp"
@@ -191,7 +191,7 @@ int run(int port, const std::string& html) {
     ::getsockname(sock, reinterpret_cast<sockaddr*>(&actual), &len);
     const int actualPort = ntohs(actual.sin_port);
 
-    std::printf("physengine serve: интерактивный UI → http://127.0.0.1:%d\n"
+    std::printf("phys_engine serve: интерактивный UI → http://127.0.0.1:%d\n"
                 "(Ctrl+C — остановить)\n",
                 actualPort);
     std::fflush(stdout);

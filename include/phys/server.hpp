@@ -1,4 +1,4 @@
-// physengine: встроенный HTTP-сервер интерактивного UI.
+// phys_engine: встроенный HTTP-сервер интерактивного UI.
 // Раздаёт HTML (собирается в бинарник на этапе сборки из
 // tools/interactive.html через embed_html.py) и обрабатывает
 // POST /simulate {"scene": "...", "p.<параметр>": число} —

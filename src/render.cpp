@@ -1,4 +1,4 @@
-// physengine: реализация программного рендера (canvas.cpp).
+// phys_engine: реализация программного рендера (canvas.cpp).
 #include "phys/render.hpp"
 
 #define STB_IMAGE_WRITE_IMPLEMENTATION

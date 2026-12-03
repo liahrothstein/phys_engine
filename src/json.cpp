@@ -1,4 +1,4 @@
-// physengine: реализация мини-парсера JSON (см. json.hpp).
+// phys_engine: реализация мини-парсера JSON (см. json.hpp).
 #include "phys/json.hpp"
 #include <cctype>
 #include <cstdlib>

@@ -1,4 +1,4 @@
-// physengine: экспорт траекторий сцены в JSON (см. exporter.hpp).
+// phys_engine: экспорт траекторий сцены в JSON (см. exporter.hpp).
 #include "phys/exporter.hpp"
 #include <algorithm>
 #include <cmath>

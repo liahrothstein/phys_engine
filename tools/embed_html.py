@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""physengine: вшивание HTML в бинарник (генератор C++-заголовка).
+"""phys_engine: вшивание HTML в бинарник (генератор C++-заголовка).
 
 tools/interactive.html → build/ui_html.hpp: массив строк с xxd-подобным
-R"-литералом. Сервер (`physengine serve`) отдаёт этот HTML на GET / —
+R"-литералом. Сервер (`phys_engine serve`) отдаёт этот HTML на GET / —
 один исполняемый файл, ничего не ищется на диске.
 
 Использование:

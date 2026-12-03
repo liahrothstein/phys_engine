@@ -1,4 +1,4 @@
-// physengine: реализации сборок сцен (см. scenes.hpp).
+// phys_engine: реализации сборок сцен (см. scenes.hpp).
 #include "phys/scenes.hpp"
 #include "phys/forces.hpp"
 #include <algorithm>

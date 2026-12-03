@@ -1,4 +1,4 @@
-// physengine: мир — контейнер тел, сил и интегратора. Главный API ядра.
+// phys_engine: мир — контейнер тел, сил и интегратора. Главный API ядра.
 #pragma once
 #include "phys/body.hpp"
 #include "phys/integrator.hpp"

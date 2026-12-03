@@ -1,4 +1,4 @@
-// physengine: CLI. Каркас + демо + экспорт + интерактивный сервер.
+// phys_engine: CLI. Каркас + демо + экспорт + интерактивный сервер.
 // Полный парсер .scene-файлов появляется в блоке A (см. docs/DESIGN.md).
 #include "phys/exporter.hpp"
 #include "phys/integrator_verlet.hpp"
@@ -29,7 +29,7 @@ namespace {
 
 // Экспорт траекторий сцены в JSON. Доп. пары аргументов «ключ число» —
 // значения полей формы сцены (клампятся по диапазонам): например
-// «physengine export hooke out.json conn 1».
+// «phys_engine export hooke out.json conn 1».
 int exportScene(const std::string& sceneId, const std::string& path,
                 int argc, char** argv) {
     std::map<std::string, double> params;
@@ -58,12 +58,12 @@ int exportScene(const std::string& sceneId, const std::string& path,
 
 void usage() {
     std::printf(
-        "physengine — учебный физический движок\n"
+        "phys_engine — учебный физический движок\n"
         "использование:\n"
-        "  physengine              smoke-тест (свободное падение)\n"
-        "  physengine demo [--outdir DIR]        демо «двойная звезда» (PNG+CSV)\n"
-        "  physengine export <сцена> <out.json> [ключ значение …]  JSON сцены\n"
-        "  physengine serve [--port N]           интерактивный UI (N=0 — авто)\n"
+        "  phys_engine              smoke-тест (свободное падение)\n"
+        "  phys_engine demo [--outdir DIR]        демо «двойная звезда» (PNG+CSV)\n"
+        "  phys_engine export <сцена> <out.json> [ключ значение …]  JSON сцены\n"
+        "  phys_engine serve [--port N]           интерактивный UI (N=0 — авто)\n"
         "сцены: кинематика — uniform | avg_speed | accel | decel | uturn |\n"
         "       free_fall | horiz_throw | angled_throw | river_crossing | circular\n"
         "       динамика — net_force | third_law | hooke | friction | incline |\n"
@@ -83,14 +83,14 @@ int main(int argc, char** argv) {
     if (argc > 1) {
         const std::string mode = argv[1];
         if (mode == "demo") {
-            // physengine demo [--outdir DIR]
+            // phys_engine demo [--outdir DIR]
             std::string outDir = "output";
             for (int i = 2; i < argc - 1; ++i)
                 if (std::string(argv[i]) == "--outdir") outDir = argv[i + 1];
             return demo_stars::runWithOutdir(outDir);
         }
         if (mode == "export") {
-            // physengine export <scene> <out.json> [key value ...]
+            // phys_engine export <scene> <out.json> [key value ...]
             if (argc < 4) {
                 usage();
                 return 2;
@@ -98,7 +98,7 @@ int main(int argc, char** argv) {
             return exportScene(argv[2], argv[3], argc, argv);
         }
         if (mode == "serve") {
-            // physengine serve [--port N] — N=0/нет — свободный порт.
+            // phys_engine serve [--port N] — N=0/нет — свободный порт.
             int port = 0;
             for (int i = 2; i < argc - 1; ++i)
                 if (std::string(argv[i]) == "--port") port = std::atoi(argv[i + 1]);
@@ -108,7 +108,7 @@ int main(int argc, char** argv) {
             usage();
             return 0;
         }
-        std::printf("physengine: неизвестный режим '%s'\n", argv[1]);
+        std::printf("phys_engine: неизвестный режим '%s'\n", argv[1]);
         usage();
         return 2;
     }
@@ -130,7 +130,7 @@ int main(int argc, char** argv) {
     for (int i = 0; i < 240; ++i) world.step(dt); // 1 секунда
     const auto& after = world.bodies()[0];
     // Свободное падение с высоты 1 м: y(1с) = 1 - g/2 ≈ -3.905.
-    std::printf("physengine smoke: y(1s) = %.3f (аналитика -3.905), x(1s) = %.3f\n",
+    std::printf("phys_engine smoke: y(1s) = %.3f (аналитика -3.905), x(1s) = %.3f\n",
                 after.pos.y, after.pos.x);
     return 0;
 }

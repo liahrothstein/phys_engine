@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""physengine: сборка самодостаточного RT-плеера из JSON-экспортов сцен.
+"""phys_engine: сборка самодостаточного RT-плеера из JSON-экспортов сцен.
 
-physengine export <scene> <out.json>  →  tools/make_viewer.py → viewer.html
+phys_engine export <scene> <out.json>  →  tools/make_viewer.py → viewer.html
 
 JSON сжимается в типизированные массивы (Float32Array через base64):
 координаты кадров лягут в один плоский буфер на сцену — файл плеера
@@ -259,7 +259,7 @@ for (const raw of RAW_SCENES_LIST)
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("json_files", nargs="+", type=Path,
-                    help="JSON-файлы сцен (physengine export)")
+                    help="JSON-файлы сцен (phys_engine export)")
     ap.add_argument("-o", "--out", type=Path, required=True,
                     help="итоговый HTML-файл")
     args = ap.parse_args()
