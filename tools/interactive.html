@@ -278,7 +278,7 @@
     </div>
   </div>
   <aside>
-    <h2>Скорость и координата</h2>
+    <h2 id="etitle">Скорость и координата</h2>
     <canvas id="eplot"></canvas>
     <div id="einfo"></div>
   </aside>
@@ -322,6 +322,14 @@ const CATALOG = [
   ["com_plate",     "Центр тяжести (пластина)",  "statics"],
   ["bent_rod",      "ЦТ ломаного стержня",       "statics"],
   ["pappus",        "Теорема Паппа",             "statics"],
+  ["snow_shoes","Давление p = F/S", "hydro"],
+  ["hydro_pressure","Гидростатическое давление", "hydro"],
+  ["vessels",       "Сообщающиеся сосуды",       "hydro"],
+  ["press",         "Гидравлический пресс",      "hydro"],
+  ["archimedes",    "Закон Архимеда",            "hydro"],
+  ["float_block",   "Плавание бруска",            "hydro"],
+  ["float_liquids", "Плавание в разных жидкостях","hydro"],
+  ["float_conditions","Условия плавания тел",    "hydro"],
   ["stars",         "Двойная звезда",            "mechanics"],
   ["oscillator",    "Пружинный осциллятор",      "mechanics"],
   ["ballistics",    "Баллистика с сопротивлением","mechanics"],
@@ -330,6 +338,7 @@ const SECTIONS = [
   ["kinematics", "Кинематика"],
   ["dynamics",   "Динамика"],
   ["statics",    "Статика"],
+  ["hydro",      "Гидростатика"],
   ["mechanics",  "Механика"],
 ];
 const SCENE_IDS = CATALOG.map(e => e[0]);
@@ -411,6 +420,31 @@ function viewOf(scene) {
   if (scene.leverAxes) {
     minX -= 2.0; maxX += 2.0;
   }
+  // Гидростатика: рамка по сосудам (стенки выше жидкости) и поршням
+  // (тарелка + шток с рукоятью — тело-поршень уже в авто-подгонке,
+  // добавляем только вылет штока вверх)
+  if (scene.hydro) {
+    for (const t of scene.hydro.tanks || []) {
+      if (t.x0 < minX) minX = t.x0;
+      if (t.x1 > maxX) maxX = t.x1;
+      if (t.y0 < minY) minY = t.y0;
+      const wt = t.wallTop > 0 ? t.wallTop : t.y1;
+      if (wt > maxY) maxY = wt;
+    }
+    for (const ps of scene.hydro.pistons || []) {
+      if (ps.body >= 0 && scene.frames[0][1][ps.body]) {
+        let yTop = -1e9;
+        for (const fr of scene.frames)
+          yTop = Math.max(yTop, fr[1][ps.body][1]);
+        const upTop = ps.rodLen + (ps.topPlate > 0 ? 0.95 : 0.55);
+        if (yTop + upTop > maxY) maxY = yTop + upTop;
+      }
+    }
+    // воздух вокруг: снизу — под стенку и подписи давления, сверху —
+    // под рукояти поршней и формулы (бак не упирается в край канвы)
+    minY -= 0.5;
+    maxY += 0.35;
+  }
   const pad = 0.12;
   let hw = (maxX - minX) / 2 * (1 + pad);
   let hh = (maxY - minY) / 2 * (1 + pad);
@@ -491,6 +525,530 @@ window.addEventListener("resize", resize);
 // протухал (248px на коробке 0px). Следим за самой обёрткой.
 new ResizeObserver(resize).observe(document.getElementById("canvasWrap"));
 
+
+// ---------- Гидростатика: жидкости, поршни, гидро-аннотации ----------
+// Жидкость: полупрозрачная заливка + СВЕТЛАЯ линия поверхности + мягкое
+// свечение у поверхности — «слегка подсвечена», отличима от воздуха и
+// бруска; разные жидкости — разные цвета (вода/масло/ртуть).
+function drawHydro(scene, st, view, w, h) {
+  const s = scaleOf(view, w, h);
+  const hy = scene.hydro;
+  // пресс: уровень жидкости = тарелка поршня (рисуем сами — танки
+  // пресса приходят с liquid=false, только рамка камеры)
+  if (scene.id === "press") drawPressLiquids(scene, st, view, w, h, s);
+  // общие заливки: уровень — тело-маркер surfaceBody (или y1), дно —
+  // bottomBody (или y0); заливка + свечение + поверхность + стенки
+  for (const t of hy.tanks) {
+    if (t.liquid === false) continue;
+    const level = t.surfaceBody >= 0 && st.bodies[t.surfaceBody]
+      ? st.bodies[t.surfaceBody][1] : t.y1;
+    const bottom = t.bottomBody >= 0 && st.bodies[t.bottomBody]
+      ? st.bodies[t.bottomBody][1] : t.y0;
+    const a = project([t.x0, bottom], view, w, h);
+    const b = project([t.x1, level], view, w, h);
+    if (b[1] >= a[1] || b[0] <= a[0]) continue; // пусто
+    ctx.fillStyle = hexA(t.color, 0.30);
+    ctx.fillRect(a[0], b[1], b[0] - a[0], a[1] - b[1]);
+    // мягкое свечение у поверхности (градиент вниз ~14px)
+    const gl = ctx.createLinearGradient(0, b[1], 0,
+                                        b[1] + 14 * devicePixelRatio);
+    gl.addColorStop(0, hexA(t.color, 0.32));
+    gl.addColorStop(1, hexA(t.color, 0));
+    ctx.fillStyle = gl;
+    ctx.fillRect(a[0], b[1], b[0] - a[0], 14 * devicePixelRatio);
+    // светлая линия поверхности
+    ctx.strokeStyle = hexA(t.color, 0.95);
+    ctx.lineWidth = 2 * devicePixelRatio;
+    ctx.beginPath();
+    ctx.moveTo(a[0], b[1]); ctx.lineTo(b[0], b[1]);
+    ctx.stroke();
+    // стенки сосуда (открытый сверху прямоугольник)
+    if (t.walls && t.wallTop > t.y0) {
+      const wt = project([0, t.wallTop], view, w, h)[1];
+      ctx.strokeStyle = "rgba(154,164,184,0.85)";
+      ctx.lineWidth = 3 * devicePixelRatio;
+      ctx.beginPath();
+      ctx.moveTo(a[0], wt); ctx.lineTo(a[0], a[1]);
+      ctx.lineTo(b[0], a[1]); ctx.lineTo(b[0], wt);
+      ctx.stroke();
+    }
+    // подпись жидкости — ВНУТРИ жидкости у правого края (чуть ниже
+    // поверхности: не под поршнем и не над стенкой сосуда)
+    if (t.name) {
+      // узкий бак (плавание в жидкостях): подпись ПОД баком, вне
+      // жидкости — внутри она наезжала на бруски; широкий — внутри
+      const lp = project(
+        t.x1 - t.x0 < 2.0 ? [t.x1 - 0.08, t.y0 - 0.3]
+                          : [t.x1 - 0.08, level - 0.55], view, w, h);
+      placeLabel(`${t.name} ρ = ${Math.round(t.rho)} кг/м³`, t.color,
+                 lp[0], lp[1], 0, -1, 12);
+    }
+  }
+  // поршни: полноценные — тарелка + шток + рукоять
+  for (const ps of hy.pistons || []) {
+    if (ps.body < 0 || !st.bodies[ps.body]) continue;
+    const y = st.bodies[ps.body][1];
+    // шток — НАД ЦЕНТРОМ СВОЕЙ тарелки (мир x=0 годился только
+    // одиночному поршню давления; у пресса штоки висели посреди
+    // сцены, отдельно от своих цилиндров!)
+    const cx = project([(ps.x0 + ps.x1) / 2, y], view, w, h)[0];
+    const pTop = project([0, y + ps.thickness / 2], view, w, h)[1];
+    const pBot = project([0, y - ps.thickness / 2], view, w, h)[1];
+    const x0 = project([ps.x0, 0], view, w, h)[0];
+    const x1 = project([ps.x1, 0], view, w, h)[0];
+    // шток вверх + Т-рукоять
+    const rodTop = pTop - ps.rodLen * s;
+    const rw = Math.max(2, ps.rodW * s);
+    ctx.fillStyle = "#8a94a6";
+    ctx.fillRect(cx - rw / 2, rodTop, rw, pTop - rodTop);
+    // верх штока: узкая Т-рукоять ИЛИ перекладина-площадка (topPlate —
+    // на неё ставят груз, как на тарелку; у пресса так устроен малый)
+    if (ps.topPlate > 0) {
+      const tp = Math.max(3, ps.topPlate * s), th = Math.max(2, 0.07 * s);
+      ctx.fillRect(cx - tp / 2, rodTop, tp, th);
+      ctx.strokeStyle = "rgba(10,14,28,0.85)";
+      ctx.lineWidth = 1.2 * devicePixelRatio;
+      ctx.strokeRect(cx - tp / 2, rodTop, tp, th);
+    } else {
+      ctx.fillRect(cx - rw * 1.3, rodTop, rw * 2.6, Math.max(2, 0.05 * s));
+    }
+    // тарелка
+    ctx.fillStyle = "#7a8494";
+    ctx.fillRect(x0, pTop, x1 - x0, pBot - pTop);
+    ctx.strokeStyle = "rgba(10,14,28,0.85)";
+    ctx.lineWidth = 1.2 * devicePixelRatio;
+    ctx.strokeRect(x0, pTop, x1 - x0, pBot - pTop);
+    if (ps.label)
+      placeLabel(ps.label, "#c6d3f0", x1 + 8 * devicePixelRatio,
+                 (pTop + pBot) / 2, 0, 1, 12);
+  }
+  // стенки особых сосудов: U-трубка и пресс рисуют контур сами
+  if (scene.id === "vessels") drawVesselsWalls(scene, st, view, w, h);
+  if (scene.id === "press") drawPressWalls(scene, st, view, w, h);
+  // аннотации сцен (стрелки давления, силы, размерные линии, доли)
+  drawHydroScene(scene, st, view, w, h, s);
+}
+
+// U-трубка (сообщающиеся сосуды): контур колён + соединения; танки
+// приходят с walls=false — жидкость рисует общий блок выше
+function drawVesselsWalls(scene, st, view, w, h) {
+  const L = -2.4, LI = -1.2, RI = 1.2, R = 2.4, hC = 0.8, wt = 4.8;
+  const P = (x, y) => project([x, y], view, w, h);
+  const line = (a, b) => { ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); };
+  ctx.strokeStyle = "rgba(154,164,184,0.85)";
+  ctx.lineWidth = 3 * devicePixelRatio;
+  ctx.beginPath();
+  line(P(L, 0), P(L, wt));      // внешняя левая
+  line(P(R, 0), P(R, wt));      // внешняя правая
+  line(P(LI, hC), P(LI, wt));   // внутренняя левая (выше соединения)
+  line(P(RI, hC), P(RI, wt));   // внутренняя правая
+  line(P(L, 0), P(R, 0));       // дно
+  ctx.stroke();
+}
+
+// Пресс: жидкости в цилиндрах (уровень = тарелка поршня) + труба
+function drawPressLiquids(scene, st, view, w, h, s) {
+  const hy = scene.hydro;
+  const tL = hy.tanks[0], tP = hy.tanks[1], tR = hy.tanks[2];
+  const P = (x, y) => project([x, y], view, w, h);
+  for (const [t, bi] of [[tL, 0], [tR, 1]]) {
+    const level = st.bodies[bi][1] - hy.pistons[bi].thickness / 2;
+    const a = P(t.x0, 0), b = P(t.x1, level);
+    if (b[1] >= a[1]) continue;
+    ctx.fillStyle = hexA("#4a90d9", 0.30);
+    ctx.fillRect(a[0], b[1], b[0] - a[0], a[1] - b[1]);
+    // свечение у поверхности под поршнем
+    const gl = ctx.createLinearGradient(0, b[1], 0,
+                                        b[1] + 12 * devicePixelRatio);
+    gl.addColorStop(0, hexA("#4a90d9", 0.32));
+    gl.addColorStop(1, hexA("#4a90d9", 0));
+    ctx.fillStyle = gl;
+    ctx.fillRect(a[0], b[1], b[0] - a[0], 12 * devicePixelRatio);
+  }
+  // соединительная труба — заполнена полностью
+  const pa = P(tP.x0, 0), pb = P(tP.x1, tP.y1);
+  ctx.fillStyle = hexA("#4a90d9", 0.30);
+  ctx.fillRect(pa[0], pb[1], pb[0] - pa[0], pa[1] - pb[1]);
+}
+
+// Пресс: контур цилиндров и трубы (стенки от верха трубы)
+function drawPressWalls(scene, st, view, w, h) {
+  const hy = scene.hydro;
+  const tL = hy.tanks[0], tP = hy.tanks[1], tR = hy.tanks[2];
+  const P = (x, y) => project([x, y], view, w, h);
+  const line = (a, b) => { ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); };
+  const hC = tP.y1; // верх соединительной трубы
+  ctx.strokeStyle = "rgba(154,164,184,0.85)";
+  ctx.lineWidth = 3 * devicePixelRatio;
+  ctx.beginPath();
+  line(P(tL.x0, 0), P(tL.x0, tL.wallTop)); // малый цилиндр: внешняя
+  line(P(tL.x1, hC), P(tL.x1, tL.wallTop));// внутренняя (от трубы)
+  line(P(tR.x0, hC), P(tR.x0, tR.wallTop));// большой: внутренняя
+  line(P(tR.x1, 0), P(tR.x1, tR.wallTop)); // внешняя
+  line(P(tL.x1, hC), P(tR.x0, hC));        // верх трубы
+  line(P(tL.x0, 0), P(tR.x1, 0));          // дно всей системы
+  ctx.stroke();
+}
+
+// Аннотации гидро-сцен поверх жидкостей (стрелки, размерные линии)
+function drawHydroScene(scene, st, view, w, h, s) {
+  const hy = scene.hydro, hud = hy.hud;
+  const P = (x, y) => project([x, y], view, w, h);
+  if (scene.id === "snow_shoes") {
+    // Давление p = F/S: слева человек в ботинках (S₁ мала → p₁ > p_max
+    // — проваливается), справа на лыжах (S₂ велика → p₂ ≤ p_max —
+    // держит). Сила ОДНА — стрелки mg равны. Снег НЕ «резиновый»:
+    // наст ровный, продавлена только ЛУНКА ПОД ОПОРОЙ — шириной опоры,
+    // от поверхности до подошвы, с вертикальными стенками (ботинки
+    // пробивают узкую лунку по колено; лыжи на насте — лунки нет,
+    // только уплотнение под скользящей поверхностью).
+    const g2 = (x, y) => project([x, y], view, w, h);
+    const yB = st.bodies[0][1], yS = st.bodies[1][1]; // подошвы
+    const surf = g2(0, 0), hard = g2(0, -1.6);
+    // ровный наст (0..−1.6 м) и мёрзлый грунт ниже
+    ctx.fillStyle = "#dde9fa";
+    ctx.fillRect(0, surf[1], w, Math.max(1, hard[1] - surf[1]));
+    ctx.fillStyle = "#1d2a45";
+    ctx.fillRect(0, hard[1], w, h - hard[1]);
+    // искры наста — детерминированный «шум» (без Math.random:
+    // кадры воспроизводимы, тесты пиксельные стабильны)
+    ctx.fillStyle = "rgba(255,255,255,0.55)";
+    for (let i = 0; i < 44; i++) {
+      const wx = ((Math.sin(i * 12.9898) * 43758.5453) % 1 + 1) % 1 * 7.2 - 3.6;
+      const wy = -0.06 - 0.42 *
+        (((Math.sin(i * 78.233 + 1.7) * 12543.1) % 1 + 1) % 1);
+      const p = g2(wx, wy);
+      ctx.fillRect(p[0], p[1], 1.6 * devicePixelRatio,
+                   1.6 * devicePixelRatio);
+    }
+    // лунки: снег продавлен ТОЛЬКО под опорой — шириной опоры, от
+    // поверхности до подошвы; глубина < 3 см — лунки нет (на насте)
+    const L = hud.Lski || 1.65;
+    const notches = [];
+    const addNotch = (xc, wHalf, ySole) => {
+      if (ySole > -0.03) return; // опора на насте — лунки нет
+      notches.push({ ax: g2(xc - wHalf, 0)[0], bx: g2(xc + wHalf, 0)[0],
+                     bot: g2(xc, ySole)[1] });
+    };
+    addNotch(-1.8, 0.20, yB);   // ботинки: узкая лунка
+    addNotch(1.8, L / 2, yS);   // лыжи: по длине лыжи (если тонут)
+    // интерьер лунки: чуть темнее наста, книзу темнее (тень в лунке)
+    for (const n of notches) {
+      const gr = ctx.createLinearGradient(0, surf[1], 0, n.bot);
+      gr.addColorStop(0, "rgba(196,214,240,0.55)");
+      gr.addColorStop(1, "rgba(148,172,208,0.8)");
+      ctx.fillStyle = gr;
+      ctx.fillRect(n.ax, surf[1], n.bx - n.ax, n.bot - surf[1]);
+    }
+    // уплотнённый снег ПОД опорой (чуть плотнее — темнее), 8 см
+    const compact = (xc, wHalf, ySole) => {
+      const a = g2(xc - wHalf, ySole), b = g2(xc + wHalf, ySole - 0.08);
+      ctx.fillStyle = "rgba(120,150,195,0.35)";
+      ctx.fillRect(a[0], b[1], b[0] - a[0], a[1] - b[1]);
+    };
+    compact(-1.8, 0.20, yB);
+    compact(1.8, L / 2, yS);
+    // фигурка ~1.7 м (stick figure): голова, торс, руки, ноги + опора
+    const lw = Math.max(2, 0.045 * s);
+    const drawPerson = (xFeet, boots) => {
+      const yF = boots ? yB : yS;
+      const seg = (a, b) => { ctx.beginPath(); ctx.moveTo(a[0], a[1]);
+        ctx.lineTo(b[0], b[1]); ctx.stroke(); };
+      ctx.strokeStyle = "#eef3fb";
+      ctx.lineWidth = lw; ctx.lineCap = "round"; ctx.lineJoin = "round";
+      const hc = g2(xFeet, yF + 1.56);
+      ctx.beginPath();
+      ctx.arc(hc[0], hc[1], 0.11 * s, 0, Math.PI * 2);
+      ctx.stroke();
+      seg(g2(xFeet, yF + 1.45), g2(xFeet, yF + 0.86));
+      seg(g2(xFeet, yF + 1.28), g2(xFeet - 0.20, yF + 0.95));
+      seg(g2(xFeet, yF + 1.28), g2(xFeet + 0.20, yF + 0.95));
+      const yLeg = boots ? yF + 0.09 : yF + 0.08;
+      seg(g2(xFeet, yF + 0.86), g2(xFeet - 0.09, yLeg));
+      seg(g2(xFeet, yF + 0.86), g2(xFeet + 0.09, yLeg));
+      // опора: ботинки (блок) или лыжа (длинный тонкий брус)
+      const a = boots ? g2(xFeet - 0.17, yF + 0.09)
+                      : g2(xFeet - L / 2, yF + 0.07);
+      const b = boots ? g2(xFeet + 0.17, yF)
+                      : g2(xFeet + L / 2, yF);
+      ctx.fillStyle = boots ? "#8a5a33" : "#d8e4ee";
+      ctx.fillRect(a[0], a[1], b[0] - a[0], b[1] - a[1]);
+      ctx.strokeStyle = "rgba(10,14,28,0.85)";
+      ctx.lineWidth = 1.2 * devicePixelRatio;
+      ctx.strokeRect(a[0], a[1], b[0] - a[0], b[1] - a[1]);
+    };
+    drawPerson(-1.8, true);
+    drawPerson(1.8, false);
+    // вуаль наста поверх фигурок: часть ниже поверхности — «в снегу»;
+    // лунки ИСКЛЮЧЕНЫ (evenodd): в лунке фигурка в воздухе, чистая
+    ctx.beginPath();
+    ctx.rect(0, surf[1], w, hard[1] - surf[1]);
+    for (const n of notches)
+      ctx.rect(n.ax, surf[1], n.bx - n.ax, n.bot - surf[1]);
+    ctx.fillStyle = "rgba(221,233,250,0.45)";
+    ctx.fill("evenodd");
+    // стенки лунок — чёткие вертикальные срезы снега
+    ctx.strokeStyle = "rgba(120,140,175,0.8)";
+    ctx.lineWidth = 1.5 * devicePixelRatio;
+    ctx.beginPath();
+    for (const n of notches) {
+      ctx.moveTo(n.ax, surf[1]); ctx.lineTo(n.ax, n.bot);
+      ctx.moveTo(n.bx, surf[1]); ctx.lineTo(n.bx, n.bot);
+    }
+    ctx.stroke();
+    // линия поверхности наста — РОВНАЯ, с разрывами над лунками
+    ctx.strokeStyle = "rgba(255,255,255,0.9)";
+    ctx.lineWidth = 2 * devicePixelRatio;
+    ctx.beginPath();
+    let xcur = 0;
+    for (const n of [...notches].sort((a, b) => a.ax - b.ax)) {
+      ctx.moveTo(xcur, surf[1]); ctx.lineTo(n.ax, surf[1]);
+      xcur = n.bx;
+    }
+    ctx.moveTo(xcur, surf[1]); ctx.lineTo(w, surf[1]);
+    ctx.stroke();
+    // подписи: одна сила, разные площади → разные давления
+    const F = hud.F, pMax = hud.pMax;
+    const tp = g2(0, 2.2);
+    placeLabel(`сила давления одна: F = mg = ${F.toFixed(1)} Н`,
+               "#ffb347", tp[0], tp[1], 0, -1, 13);
+    const mp = g2(-3.4, 1.75);
+    placeLabel(`снег: p ≤ ${(pMax / 1000).toFixed(1)} кПа`,
+               "#c6d3f0", mp[0], mp[1], 1, -1, 12);
+    const lb = g2(-1.8, -1.05);
+    placeLabel(`ботинки: S₁ = ${Math.round(hud.S1 * 1e4)} см²`,
+               "#e8b48c", lb[0], lb[1], 0, -1, 12);
+    placeLabel(`p₁ = F/S₁ = ${(hud.p1 / 1000).toFixed(1)} кПа ` +
+               (hud.p1 > pMax ? `— тонет!` : `— держит`),
+               "#ff7b72", lb[0], lb[1] + 16 * devicePixelRatio, 0, -1, 12);
+    const ls = g2(1.8, -1.05);
+    placeLabel(`лыжи: S₂ = ${Math.round(hud.S2 * 1e4)} см²`,
+               "#9fc8e8", ls[0], ls[1], 0, -1, 12);
+    placeLabel(`p₂ = F/S₂ = ${(hud.p2 / 1000).toFixed(1)} кПа ` +
+               (hud.p2 > pMax ? `— тонет!` : `— держит`),
+               "#5aa8e8", ls[0], ls[1] + 16 * devicePixelRatio, 0, -1, 12);
+  } else if (scene.id === "hydro_pressure") {
+    // величины — настоящие давления на этих глубинах)
+    const g = hud.g, rho = hud.rho, H = hud.H, p0 = hud.p0;
+    // Паскаль: жидкость давит НА стенки со всех сторон — стрелки
+    // изнутри НА правую и левую стенки (те же глубины) и НА дно.
+    // Величины честные (ρgh), подписи — у правой стенки
+    const pMax = rho * g * H;
+    const kP = 44 * devicePixelRatio / pMax;
+    for (const frac of [0.25, 0.5, 0.75, 1.0]) {
+      const d = H * frac;
+      const pw = P(0.95, H - d); // изнутри, НА правую стенку
+      drawVector(pw, rho * g * d, 0, "#5aa8e8",
+                 `p = ρgh = ${(rho * g * d / 1000).toFixed(1)} кПа`,
+                 kP, -1);
+      const pl = P(-0.95, H - d); // НА левую стенку
+      drawVector(pl, -(rho * g * d), 0, "#5aa8e8", "", kP, 0);
+    }
+    for (const xc of [-0.85, -0.45, 0, 0.45, 0.85]) {
+      const pb = P(xc, 0.55); // НА дно
+      drawVector(pb, 0, -(rho * g * H), "#5aa8e8", "", kP, 0);
+    }
+    placeLabel(`на дне: p = p₀ + ρgH = ${((p0 + rho * g * H) / 1000).toFixed(1)} кПа`,
+               "#8b96b3", P(-0.85, 1.15)[0], P(-0.85, 1.15)[1], 0, -1, 12);
+    // зонд: провод от края бака + текущие h и p
+    const y0 = st.bodies[0][1];
+    const pp = P(0, y0), wt = P(0, H + 0.8);
+    ctx.strokeStyle = "rgba(124,227,139,0.45)";
+    ctx.lineWidth = 1 * devicePixelRatio;
+    ctx.beginPath();
+    ctx.moveTo(wt[0], wt[1]); ctx.lineTo(pp[0], pp[1]);
+    ctx.stroke();
+    const dNow = H - y0;
+    placeLabel(`h = ${dNow.toFixed(2)} м`, "#7ce38b",
+               pp[0] + 10 * devicePixelRatio, pp[1], 0, 1, 12);
+    placeLabel(`p = p₀ + ρgh = ${((p0 + rho * g * dNow) / 1000).toFixed(1)} кПа`,
+               "#7ce38b", pp[0], pp[1] + 13 * devicePixelRatio, 0, -1, 12);
+    // сила на поршне: стрелка вниз на штоке
+    const rodTop = P(0, st.bodies[1][1] + 0.07 + 0.55);
+    drawVector(rodTop, 0, -hud.F, "#ffb347", `F = ${hud.F} Н`,
+               46 * devicePixelRatio / Math.max(hud.F, 1), -1);
+    placeLabel(`p₀ = F/S = ${(p0 / 1000).toFixed(1)} кПа`, "#c6d3f0",
+               rodTop[0] + 10 * devicePixelRatio, rodTop[1], 0, 1, 12);
+  } else if (scene.id === "vessels") {
+    // высоты колён — размерные линии от дна; kind 1 — граница раздела
+    const h1 = st.bodies[0][1], h2 = st.bodies[1][1];
+    drawDim([-2.4, 0], [-2.4, h1], `h₁ = ${h1.toFixed(2)} м`, -1,
+            view, w, h);
+    drawDim([2.4, 0], [2.4, h2], `h₂ = ${h2.toFixed(2)} м`, 1,
+            view, w, h);
+    if (hud.kind === 1) {
+      const yi = st.bodies[2][1];
+      const pi = P(1.8, yi);
+      placeLabel("граница раздела", "#d9a44a", pi[0] + 10 * devicePixelRatio,
+                 pi[1], 0, 1, 11);
+      // высота столба МАСЛА над границей — размерная линия в колене
+      drawDim([1.62, yi], [1.62, h2], `масло: h₂ − y = ${(h2 - yi).toFixed(2)} м`,
+              1, view, w, h);
+      placeLabel("равновесие: ρ₁(h₁ − y) = ρ₂(h₂ − y)", "#8b96b3",
+                 P(0, 4.6)[0], P(0, 4.6)[1], 0, -1, 13);
+    } else {
+      placeLabel("одна жидкость: уровни выравниваются → h₁ = h₂",
+                 "#8b96b3", P(0, 4.6)[0], P(0, 4.6)[1], 0, -1, 13);
+    }
+  } else if (scene.id === "press") {
+    // силы на поршнях: F₁ вниз (малый шток), F₂ вверх (большой шток)
+    const rod1 = P(hy.tanks[0].x0 + (hy.tanks[0].x1 - hy.tanks[0].x0) / 2,
+                   st.bodies[0][1] + hy.pistons[0].thickness / 2 +
+                   hy.pistons[0].rodLen);
+    const rod2 = P(hy.tanks[2].x0 + (hy.tanks[2].x1 - hy.tanks[2].x0) / 2,
+                   st.bodies[1][1] + hy.pistons[1].thickness / 2 +
+                   hy.pistons[1].rodLen);
+    // ГРУЗ на ПЕРЕКЛАДИНЕ штока (topPlate) — реально ДАВИТ (m = F₁/g),
+    // едет вниз вместе с поршнем; F₁ — его вес, стрелка на грузе
+    const plateH = Math.max(2, 0.07 * s);
+    const wBot = rod1[1] - plateH;
+    const bw = 0.13 * s, bh = 0.12 * s;
+    ctx.fillStyle = "#c98d4a";
+    ctx.fillRect(rod1[0] - bw, wBot - 2 * bh, 2 * bw, bh * 2);
+    ctx.strokeStyle = "rgba(10,14,28,0.85)";
+    ctx.lineWidth = 1.2 * devicePixelRatio;
+    ctx.strokeRect(rod1[0] - bw, wBot - 2 * bh, 2 * bw, bh * 2);
+    const kF = 100 * devicePixelRatio / Math.max(hud.F2, 1);
+    drawVector([rod1[0], wBot - 2 * bh], 0, -hud.F1, "#ffb347",
+               `F₁ = mg = ${hud.F1} Н`, kF, 1);
+    // F₂ — от тарелки большого поршня вверх, ПРИ грузе (справа от него:
+    // наконечник не уходит под легенду тел в правом верхнем углу)
+    const plate2 = P(hy.tanks[2].x1 - 0.16,
+                    st.bodies[1][1] - hy.pistons[1].thickness / 2);
+    drawVector(plate2, 0, hud.F2, "#7ce38b",
+               `F₂ = F₁·S₂/S₁ = ${Math.round(hud.F2)} Н`, kF, -1);
+    // ходы поршней — размерные линии (от стартового уровня)
+    const Ls0 = scene.frames[0][1][0][1] - 0.06;
+    const Lb0 = scene.frames[0][1][1][1] - 0.06;
+    const Ls = st.bodies[0][1] - 0.06, Lb = st.bodies[1][1] - 0.06;
+    const xl = hy.tanks[0].x0, xr = hy.tanks[2].x1;
+    if (Ls0 - Ls > 0.01)
+      drawDim([xl - 0.15, Ls], [xl - 0.15, Ls0],
+              `h₁ = ${(Ls0 - Ls).toFixed(2)} м`, -1, view, w, h);
+    if (Lb - Lb0 > 0.004)
+      drawDim([xr + 0.15, Lb0], [xr + 0.15, Lb],
+              `h₂ = ${(Lb - Lb0).toFixed(3)} м`, 1, view, w, h);
+    // p и золотое правило — в HUD и на панели графиков (на канве
+    // у легенды тел тесно: широкие подписи наезжали под неё)
+  } else if (scene.id === "archimedes") {
+    // «V» — ВНУТРИ тела (буква объёма, без численного значения);
+    // формула веса — сбоку у бака (летящий брусок её не перекрывает)
+    const y = st.bodies[0][1], a = hud.a;
+    const pb = P(0, y);
+    // ПОСЛЕ заливки тела (иначе буква — слоем ниже бруска)
+    hydroOverlays.push(() => {
+      ctx.fillStyle = "rgba(10,14,28,0.85)";
+      ctx.font = `600 ${Math.min(22, Math.max(11, 0.42 * a * s)) * devicePixelRatio}px system-ui`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText("V", pb[0], pb[1]);
+    });
+    const pr = P(1.95, 1.45);
+    placeLabel("P = mg − F_A", "#8b96b3", pr[0], pr[1], 0, 1, 12);
+  } else if (scene.id === "float_block") {
+    const y = st.bodies[0][1], a = hud.a, yW = hy.tanks[0].y1;
+    const d = Math.max(0, Math.min(1, (yW - (y - a / 2)) / a));
+    // подпись — ЛЕВЕЕ бруска и выше его верхней грани (не наезжает
+    // на брусок и не зажимается его краем)
+    const pb = P(-1.15, y + a / 2 + 0.12);
+    placeLabel(`V_погр/V = ${d.toFixed(2)}`,
+               "#ffd166", pb[0], pb[1], 0, -1, 12);
+    const pe = P(-1.15, y + a / 2 - 0.28);
+    placeLabel(`(равновесие ${(hud.rhoB / hud.rhoL).toFixed(2)})`,
+               "#8b96b3", pe[0], pe[1], 0, -1, 11);
+  } else if (scene.id === "float_liquids") {
+    // доли погружения — над каждым бруском (уровень общий y1)
+    const a = hud.a, yW = hy.tanks[0].y1;
+    for (let i = 0; i < 3; i++) {
+      const y = st.bodies[i][1];
+      const d = Math.max(0, Math.min(1, (yW - (y - a / 2)) / a));
+      const pb = P(st.bodies[i][0], y + a / 2 + 0.22);
+      placeLabel(`V_погр/V = ${d.toFixed(2)}`, "#ffd166",
+                 pb[0], pb[1], 0, -1, 12);
+    }
+  } else if (scene.id === "float_conditions") {
+    const a = hud.a, yW = hy.tanks[0].y1;
+    const names = [["пробка", hud.rho1], ["лёд", hud.rho2], ["сталь", hud.rho3]];
+    for (let i = 0; i < 3; i++) {
+      const [nm, rho] = names[i];
+      const cond = rho < hud.rhoL ? "плавает" : "тонет";
+      const pb = P(st.bodies[i][0], yW + 1.35);
+      placeLabel(`${nm} ρ = ${rho} кг/м³ — ${cond}`, "#c6d3f0",
+                 pb[0], pb[1], 0, -1, 12);
+    }
+  }
+}
+
+// HUD гидро-сцен: своя строка (h/p, h₁/h₂, F₂, F_A/T, доли)
+function hydroHud(scene, st) {
+  const hy = scene.hydro, hud = hy.hud;
+  const t = `t = <span class="t">${st.t.toFixed(2)} с</span>`;
+  if (scene.id === "snow_shoes") {
+    // давление p = F/S: одна сила — разные площади → разные давления
+    return `${t} · F = mg = <span class="e">${Math.round(hud.F)} Н</span> · ` +
+      `ботинки: p₁ = <span class="e">${(hud.p1 / 1000).toFixed(1)}</span> ` +
+      `${hud.p1 > hud.pMax ? ">" : "≤"} ` +
+      `<span class="e">${(hud.pMax / 1000).toFixed(1)} кПа</span> · ` +
+      `лыжи: p₂ = <span class="e">${(hud.p2 / 1000).toFixed(1)}</span> ` +
+      `${hud.p2 > hud.pMax ? ">" : "≤"} p_max`;
+  }
+  if (scene.id === "hydro_pressure") {
+    const h = hud.H - st.bodies[0][1];
+    const p = hud.p0 + hud.rho * hud.g * h;
+    return `${t} · h = <span class="e">${h.toFixed(2)} м</span> · ` +
+      `p = p₀ + ρgh = <span class="e">${(p / 1000).toFixed(2)} кПа</span>`;
+  }
+  if (scene.id === "vessels") {
+    const h1 = st.bodies[0][1], h2 = st.bodies[1][1];
+    if (hud.kind === 1) {
+      const y = st.bodies[2][1];
+      return `${t} · h₁ = <span class="e">${h1.toFixed(2)} м</span> · ` +
+        `h₂ = <span class="e">${h2.toFixed(2)} м</span> · ρ₁(h₁−y) = ` +
+        `<span class="e">${Math.round(hud.rho1 * (h1 - y))} Па</span> · ` +
+        `ρ₂(h₂−y) = <span class="e">${Math.round(hud.rho2 * (h2 - y))} Па</span>`;
+    }
+    return `${t} · h₁ = <span class="e">${h1.toFixed(2)} м</span> · ` +
+      `h₂ = <span class="e">${h2.toFixed(2)} м</span>`;
+  }
+  if (scene.id === "press") {
+    const Ls0 = scene.frames[0][1][0][1] - 0.06;
+    const Lb0 = scene.frames[0][1][1][1] - 0.06;
+    const h1 = Ls0 - (st.bodies[0][1] - 0.06);
+    const h2 = (st.bodies[1][1] - 0.06) - Lb0;
+    return `${t} · h₁ = <span class="e">${h1.toFixed(3)} м</span> · ` +
+      `h₂ = <span class="e">${h2.toFixed(4)} м</span> · ` +
+      `F₂ = <span class="e">${Math.round(hud.F2)} Н</span> · ` +
+      `p = F₁/S₁ = <span class="e">${(hud.F1 / hud.S1 / 1000).toFixed(1)} кПа</span>`;
+  }
+  if (scene.id === "archimedes") {
+    const F = st.forces;
+    // порядок сил: mg, T, F_A (F_A рисуется поверх T)
+    return `${t} · mg = <span class="e">${F[0][1].toFixed(0)} Н</span> · ` +
+      `F_A = <span class="e">${F[2][1].toFixed(0)} Н</span> · ` +
+      `P (динамометр) = <span class="e">${F[1][1].toFixed(0)} Н</span>`;
+  }
+  const frac = y => {
+    const a = hud.a, yW = hy.tanks[0].y1;
+    return Math.max(0, Math.min(1, (yW - (y - a / 2)) / a));
+  };
+  if (scene.id === "float_block")
+    return `${t} · V_погр/V = <span class="e">${frac(st.bodies[0][1]).toFixed(2)}</span> ` +
+      `(равновесие ${hud.rhoB}/${hud.rhoL} = ${(hud.rhoB / hud.rhoL).toFixed(2)})`;
+  if (scene.id === "float_liquids")
+    return `${t} · вода <span class="e">${frac(st.bodies[0][1]).toFixed(2)}</span> · ` +
+      `масло <span class="e">${frac(st.bodies[1][1]).toFixed(2)}</span> · ` +
+      `ртуть <span class="e">${frac(st.bodies[2][1]).toFixed(2)}</span>`;
+  if (scene.id === "float_conditions") {
+    const st1 = hud.rho1 < hud.rhoL ? "плавает" : "тонет";
+    const st2 = hud.rho2 < hud.rhoL ? "плавает" : "тонет";
+    const st3 = hud.rho3 < hud.rhoL ? "плавает" : "тонет";
+    return `${t} · пробка: <span class="e">${st1} ${frac(st.bodies[0][1]).toFixed(2)}</span> · ` +
+      `лёд: <span class="e">${st2} ${frac(st.bodies[1][1]).toFixed(2)}</span> · ` +
+      `сталь: <span class="e">${st3} ${frac(st.bodies[2][1]).toFixed(2)}</span>`;
+  }
+  return t;
+}
+
 function draw() {
   const scene = state.cur;
   if (!scene) return;
@@ -507,6 +1065,18 @@ function draw() {
         y: (hb.top - cb.top - 4) * devicePixelRatio,
         w: (hb.width + 8) * devicePixelRatio,
         h: (hb.height + 8) * devicePixelRatio });
+    // Легенда тел (правый верхний угол) — тоже запретная зона: широкие
+    // подписи пресса (формулы p и золотого правила) наезжали под неё
+    const lg = document.getElementById("legend");
+    if (lg) {
+      const lb = lg.getBoundingClientRect();
+      if (lb.width > 0 && lb.right > cb.left && lb.bottom > cb.top)
+        avoidBoxes.push({
+          x: (lb.left - cb.left - 4) * devicePixelRatio,
+          y: (lb.top - cb.top - 4) * devicePixelRatio,
+          w: (lb.width + 8) * devicePixelRatio,
+          h: (lb.height + 8) * devicePixelRatio });
+    }
   }
   const w = cv.width, h = cv.height;
   labelBounds.w = w; labelBounds.h = h;
@@ -809,6 +1379,9 @@ function draw() {
   }
 
   const st = frameState(scene, state.frame);
+
+  // ---------- Гидростатика: сосуды с жидкостями (за телами) ----------
+  if (scene.hydro) drawHydro(scene, st, view, w, h);
 
   // ---------- Статика: «мебель» сцены (за телами) ----------
   // Криволинейные дорожки (три вида равновесия): параболы + штриховка
@@ -1124,7 +1697,7 @@ function draw() {
   // Следы: точки всех кадров ≤ текущего (перерисовываем каждый кадр —
   // кадров ≤ 2 тыс., точек немного, это дёшево).
   scene.bodies.forEach((bm, bi) => {
-    if (bm.isStatic) return;
+    if (bm.isStatic || bm.shape === "cube") return;
     const n = Math.floor(state.frame);
     if (n < 1) return;
     ctx.lineWidth = 1.6 * devicePixelRatio;
@@ -1268,6 +1841,14 @@ function draw() {
       ctx.lineWidth = 1.2 * devicePixelRatio;
       ctx.strokeRect(-bw, -bh, 2 * bw, 2 * bh);
       ctx.restore();
+    } else if (shape === "cube") {
+      // Куб-брусок (гидростатика): квадрат 2r × 2r, сторона a = 2·radius
+      const bw = Math.max(4 * devicePixelRatio, bm.radius * s);
+      ctx.fillStyle = bm.color;
+      ctx.fillRect(p[0] - bw, p[1] - bw, 2 * bw, 2 * bw);
+      ctx.strokeStyle = "rgba(10,14,28,0.85)";
+      ctx.lineWidth = 1.2 * devicePixelRatio;
+      ctx.strokeRect(p[0] - bw, p[1] - bw, 2 * bw, 2 * bw);
     } else if (shape === "pulley") {
       // Шкив блока: обод + ступица + ось (нить входит по касательной)
       const R = Math.max(5 * devicePixelRatio, bm.radius * s);
@@ -1374,7 +1955,8 @@ function draw() {
         const bw = st.bodies[bi];
         const wAx = [bw[0] + (fv.ax || 0), bw[1] + (fv.ay || 0)];
         const sgn = scene.leverAxes ? leverSign(scene, st, wAx, F)
-                                    : vecSign(scene, F[0], F[1]);
+                    : scene.forceNoSign ? ""
+                    : vecSign(scene, F[0], F[1]);
         drawVector(pa, fxs, fys, fv.color,
                    `${fv.label} = ${sgn}${mag.toFixed(1)} Н`, kF, side);
       });
@@ -1466,7 +2048,7 @@ function draw() {
         if (scene.showVelocity)
           drawVector(p, v[2], v[3], scene.velColor || "#ffb347",
                      `v = ${vecSign(scene, v[2], v[3])}${speed.toFixed(1)} м/с`, k, 1);
-      } else {
+      } else if (bm.shape !== "cube") {
         ctx.fillStyle = "rgba(221,228,245,0.75)";
         ctx.font = `${10.5 * devicePixelRatio}px system-ui`;
         ctx.textAlign = "center";
@@ -1476,6 +2058,9 @@ function draw() {
     }
     });
   });
+  // «V» и пр. — поверх заливок тел (но до стрелок и подписей)
+  for (const job of hydroOverlays) job();
+  hydroOverlays.length = 0;
   for (const job of arrowJobs) job();
 
   // Все стрелки нарисованы — ставим отложенные подписи (порядок:
@@ -1614,7 +2199,9 @@ function draw() {
                                                bm.shape === "plate");
     const hasRot = rotBi >= 0 && st.bodies[rotBi] &&
                    st.bodies[rotBi].length > 4;
-    if (hasRot) {
+    if (scene.section === "hydro") {
+      $("hud").innerHTML = hydroHud(scene, st);
+    } else if (hasRot) {
       const phi = st.bodies[rotBi][4];
       const i0 = Math.max(0, Math.floor(state.frame) - 1);
       const i1 = Math.min(scene.frames.length - 1, Math.floor(state.frame) + 1);
@@ -1764,6 +2351,9 @@ const segReg = []; // линии нарисованных стрелок: под
 const avoidBoxes = [];
 const allReg = () => avoidBoxes.length ? labelReg.concat(avoidBoxes) : labelReg;
 
+// Оверлеи гидростатики: рисуются ПОСЛЕ заливок тел (drawHydro ходит
+// ДО тел — «V» внутри бруска рисовалась СЛОЕМ НИЖЕ тела и не была видна)
+const hydroOverlays = [];
 // Отложенные подписи векторов: сначала рисуем ВСЕ стрелки сцены (и
 // регистрируем их линии в segReg), потом ставим подписи — иначе подпись
 // первой силы не видела линий ПОСЛЕДУЮЩИХ (F ложилась на линию mg)
@@ -2275,6 +2865,261 @@ function plotSeries(scene) {
 // Рычажные сцены: график МОМЕНТОВ M₁, M₂ и ΣM — по часовой «+», против
 // «−». Все три кривые — в одних единицах (Н·м) на общей оси с нулём:
 // видно, как грузы тянут в разные стороны и когда сумма обращается в 0.
+
+// Гидростатика: панель справа — кривые, информативные ИМЕННО для
+// раздела: p(h) — прямая давления, уровни колён U-трубки, РАБОТЫ
+// поршней пресса (A₁ = A₂ — золотое правило), силы F_A/T/mg у
+// динамометра, доли погружения V_погр/V. Общие v/x тут не о чём.
+function drawPressureDepthPanel(scene, w, h) {
+  const hud = scene.hydro.hud;
+  const H = hud.H, p0 = hud.p0, rho = hud.rho, g = hud.g;
+  const mL = 40 * devicePixelRatio, mB = 16 * devicePixelRatio,
+        mT = 6 * devicePixelRatio, mR = 8 * devicePixelRatio;
+  const pw = w - mL - mR, ph = h - mT - mB;
+  const pK = d => (p0 + rho * g * d) / 1000; // кПа на глубине d
+  let lo = pK(0), hi = pK(H);
+  const pad = (hi - lo) * 0.12 || 1;
+  lo -= pad; hi += pad;
+  const Y = v => mT + ph - (v - lo) / (hi - lo) * ph;
+  const X = d => mL + d / H * pw;
+  // прямая p = p₀ + ρgh от поверхности до дна
+  ectx.strokeStyle = "#5aa8e8";
+  ectx.lineWidth = 1.8 * devicePixelRatio;
+  ectx.beginPath();
+  const N = 40;
+  for (let i = 0; i <= N; i++) {
+    const x = X(H * i / N), y = Y(pK(H * i / N));
+    i ? ectx.lineTo(x, y) : ectx.moveTo(x, y);
+  }
+  ectx.stroke();
+  // зонд: точка на прямой + проекции на оси
+  const st = frameState(scene, state.frame);
+  const dNow = Math.max(0, Math.min(H, H - st.bodies[0][1]));
+  const px = X(dNow), py = Y(pK(dNow));
+  ectx.setLineDash([4 * devicePixelRatio, 4 * devicePixelRatio]);
+  ectx.strokeStyle = "rgba(139,150,179,0.7)";
+  ectx.lineWidth = 1;
+  ectx.beginPath();
+  ectx.moveTo(px, mT + ph); ectx.lineTo(px, py);
+  ectx.moveTo(mL, py); ectx.lineTo(px, py);
+  ectx.stroke();
+  ectx.setLineDash([]);
+  ectx.fillStyle = "#e8f6ec";
+  ectx.beginPath();
+  ectx.arc(px, py, 5.5 * devicePixelRatio, 0, Math.PI * 2);
+  ectx.fill();
+  ectx.fillStyle = "#7ce38b";
+  ectx.beginPath();
+  ectx.arc(px, py, 3.2 * devicePixelRatio, 0, Math.PI * 2);
+  ectx.fill();
+  // деления слева (кПа) и снизу (глубина h) — «красивые» 1-2-5
+  const nice = (span, target) => {
+    const raw = span / target, pow = Math.pow(10, Math.floor(Math.log10(raw || 1)));
+    let st = pow * 10;
+    for (const m of [1, 2, 5, 10]) if (pow * m >= raw) { st = pow * m; break; }
+    return st;
+  };
+  ectx.font = `${10 * devicePixelRatio}px system-ui`;
+  ectx.fillStyle = "rgba(139,150,179,0.9)";
+  ectx.textAlign = "right"; ectx.textBaseline = "middle";
+  const stepP = nice(hi - lo, 4);
+  for (let v = Math.ceil(lo / stepP) * stepP; v <= hi + stepP * 1e-6; v += stepP) {
+    const y = Y(v);
+    if (y < mT || y > mT + ph) continue;
+    ectx.fillText(+v.toFixed(2) + "", mL - 4 * devicePixelRatio, y);
+  }
+  ectx.textAlign = "center"; ectx.textBaseline = "top";
+  const stepH = nice(H, 4);
+  for (let d = 0; d <= H + stepH * 1e-6; d += stepH) {
+    const x = X(d);
+    if (x > w - mR) continue;
+    ectx.fillText(+d.toFixed(2) + "", x, mT + ph + 4 * devicePixelRatio);
+  }
+  ectx.strokeStyle = "rgba(139,150,179,0.45)";
+  ectx.lineWidth = 1;
+  ectx.strokeRect(mL, mT, pw, ph);
+  ectx.textAlign = "left"; ectx.textBaseline = "alphabetic";
+  ectx.font = `600 ${10.5 * devicePixelRatio}px system-ui`;
+  ectx.fillStyle = "#5aa8e8";
+  ectx.fillText("p = p₀ + ρgh", mL + 8 * devicePixelRatio,
+                mT + 8 * devicePixelRatio);
+  ectx.fillStyle = "rgba(139,150,179,0.9)";
+  ectx.textAlign = "right";
+  ectx.font = `${10.5 * devicePixelRatio}px system-ui`;
+  ectx.fillText("p, кПа", w - 4 * devicePixelRatio, mT + 8 * devicePixelRatio);
+  ectx.fillText("h, м", w - 4 * devicePixelRatio, h - 2 * devicePixelRatio);
+  $("einfo").innerHTML =
+    `<span style="color:#5aa8e8">— p(h) = p₀ + ρgh</span><br>` +
+    `h = ${dNow.toFixed(2)} м<br>p = ${pK(dNow).toFixed(2)} кПа<br>` +
+    `p₀ = ${(p0 / 1000).toFixed(2)} кПа`;
+}
+
+function drawHydroPanel(scene, w, h) {
+  const n = scene.frames.length;
+  if (n < 2) return;
+  if (scene.id === "hydro_pressure") {
+    drawPressureDepthPanel(scene, w, h);
+    return;
+  }
+  const hud = scene.hydro.hud, fr = scene.frames;
+  let series = [], units = "";
+  const mkFrac = bi => {
+    const a = hud.a, yW = scene.hydro.tanks[0].y1;
+    return fr.map(f => Math.max(0, Math.min(1, (yW - (f[1][bi][1] - a / 2)) / a)));
+  };
+  if (scene.id === "snow_shoes") {
+    // глубина погружения в снег: ботинки против лыж (p = F/S)
+    series = [
+      { arr: fr.map(f => -f[1][0][1]), color: "#ff7b72", lbl: "ботинки" },
+      { arr: fr.map(f => -f[1][1][1]), color: "#5aa8e8", lbl: "лыжи" },
+    ];
+    units = "h, м";
+  } else if (scene.id === "vessels") {
+    const k1 = hud.kind === 1;
+    series = [
+      { arr: fr.map(f => f[1][0][1]), color: "#4a90d9", lbl: "h₁" },
+      { arr: fr.map(f => f[1][1][1]), color: "#d9a44a", lbl: "h₂" },
+    ];
+    if (k1) series.push({ arr: fr.map(f => f[1][2][1]), color: "#b8c4cc",
+                          lbl: "y", dash: true });
+    units = "h, м";
+  } else if (scene.id === "press") {
+    // золотое правило в динамике: работы поршней СОВПАДАЮТ
+    const Ls0 = fr[0][1][0][1] - 0.06, Lb0 = fr[0][1][1][1] - 0.06;
+    series = [
+      { arr: fr.map(f => hud.F1 * (Ls0 - (f[1][0][1] - 0.06))),
+        color: "#ffb347", lbl: "A₁ = F₁h₁" },
+      { arr: fr.map(f => hud.F2 * ((f[1][1][1] - 0.06) - Lb0)),
+        color: "#7ce38b", lbl: "A₂ = F₂h₂", dash: true },
+    ];
+    units = "A, Дж";
+  } else if (scene.id === "archimedes") {
+    const mg = Math.abs(fr[0][3][0][1]);
+    series = [
+      { arr: fr.map(f => f[3][2][1]), color: "#5aa8e8", lbl: "F_A" },
+      { arr: fr.map(f => f[3][1][1]), color: "#ffd166", lbl: "T" },
+      { arr: fr.map(() => mg), color: "#ff7b72", lbl: "mg", dash: true },
+    ];
+    units = "F, Н";
+  } else if (scene.id === "float_block") {
+    series = [
+      { arr: mkFrac(0), color: "#b07a45", lbl: "V_погр/V" },
+      { arr: fr.map(() => hud.rhoB / hud.rhoL), color: "#7ce38b",
+        lbl: "ρ_т/ρ_ж", dash: true },
+    ];
+    units = "V_погр/V";
+  } else if (scene.id === "float_liquids") {
+    series = [
+      { arr: mkFrac(0), color: "#4a90d9", lbl: "вода" },
+      { arr: mkFrac(1), color: "#d9a44a", lbl: "масло" },
+      { arr: mkFrac(2), color: "#b8c4cc", lbl: "ртуть" },
+    ];
+    units = "V_погр/V";
+  } else if (scene.id === "float_conditions") {
+    series = [
+      { arr: mkFrac(0), color: "#d2b48c", lbl: "пробка" },
+      { arr: mkFrac(1), color: "#cfe8ff", lbl: "лёд" },
+      { arr: mkFrac(2), color: "#9aa4b6", lbl: "сталь" },
+    ];
+    units = "V_погр/V";
+  }
+  if (!series.length) return;
+  const mL = 40 * devicePixelRatio, mB = 16 * devicePixelRatio,
+        mT = 6 * devicePixelRatio, mR = 8 * devicePixelRatio;
+  const pw = w - mL - mR, ph = h - mT - mB;
+  const X = k => mL + k / (n - 1) * pw;
+  let lo = Infinity, hi = -Infinity;
+  for (const s of series)
+    for (const v of s.arr) { if (v < lo) lo = v; if (v > hi) hi = v; }
+  if (!isFinite(lo)) return;
+  if (hi - lo < 1e-9) { lo -= 0.5; hi += 0.5; }
+  const pad = (hi - lo) * 0.12;
+  lo -= pad; hi += pad;
+  const Y = v => mT + ph - (v - lo) / (hi - lo) * ph;
+  if (lo < 0 && hi > 0) { // нулевая ось
+    ectx.strokeStyle = "rgba(139,150,179,0.6)";
+    ectx.lineWidth = 1 * devicePixelRatio;
+    ectx.beginPath();
+    ectx.moveTo(mL, Y(0)); ectx.lineTo(w - mR, Y(0));
+    ectx.stroke();
+  }
+  for (const s of series) {
+    ectx.strokeStyle = s.color;
+    ectx.lineWidth = 1.6 * devicePixelRatio;
+    if (s.dash) ectx.setLineDash([5, 4]);
+    ectx.beginPath();
+    s.arr.forEach((v, k) => {
+      const x = X(k), y = Y(v);
+      k ? ectx.lineTo(x, y) : ectx.moveTo(x, y);
+    });
+    ectx.stroke();
+    ectx.setLineDash([]);
+  }
+  const nice = (span, target) => {
+    const raw = span / target,
+          pow = Math.pow(10, Math.floor(Math.log10(raw || 1)));
+    let st = pow * 10;
+    for (const m of [1, 2, 5, 10]) if (pow * m >= raw) { st = pow * m; break; }
+    return st;
+  };
+  ectx.font = `${10 * devicePixelRatio}px system-ui`;
+  ectx.fillStyle = "rgba(139,150,179,0.9)";
+  ectx.textAlign = "right"; ectx.textBaseline = "middle";
+  const stepV = nice(hi - lo, 4);
+  for (let v = Math.ceil(lo / stepV) * stepV; v <= hi + stepV * 1e-6; v += stepV) {
+    const y = Y(v);
+    if (y < mT || y > mT + ph) continue;
+    ectx.fillText(Math.abs(v) >= 100 ? v.toFixed(0) : +v.toFixed(2) + "",
+                  mL - 4 * devicePixelRatio, y);
+  }
+  ectx.strokeStyle = "rgba(139,150,179,0.45)";
+  ectx.lineWidth = 1;
+  ectx.strokeRect(mL, mT, pw, ph);
+  const tEnd = fr[n - 1][0];
+  ectx.textAlign = "center"; ectx.textBaseline = "top";
+  const stepT = nice(tEnd, 4);
+  for (let tv = 0; tv <= tEnd + stepT * 1e-6; tv += stepT) {
+    const x = mL + tv / tEnd * pw;
+    if (x > w - mR) continue;
+    ectx.fillText(+tv.toFixed(2) + "", x, mT + ph + 4 * devicePixelRatio);
+  }
+  ectx.textAlign = "left"; ectx.textBaseline = "alphabetic";
+  ectx.font = `600 ${10.5 * devicePixelRatio}px system-ui`;
+  let lx = mL + 8 * devicePixelRatio;
+  for (const s of series) {
+    ectx.strokeStyle = s.color;
+    ectx.lineWidth = 2.4 * devicePixelRatio;
+    if (s.dash) ectx.setLineDash([5, 4]);
+    ectx.beginPath();
+    ectx.moveTo(lx, mT + 8 * devicePixelRatio);
+    ectx.lineTo(lx + 12 * devicePixelRatio, mT + 8 * devicePixelRatio);
+    ectx.stroke();
+    ectx.setLineDash([]);
+    ectx.fillStyle = s.color;
+    ectx.fillText(s.lbl, lx + 15 * devicePixelRatio,
+                  mT + 11.5 * devicePixelRatio);
+    lx += (15 + 14 + s.lbl.length * 6.4) * devicePixelRatio;
+  }
+  ectx.fillStyle = "rgba(139,150,179,0.9)";
+  ectx.textAlign = "right";
+  ectx.font = `${10.5 * devicePixelRatio}px system-ui`;
+  ectx.fillText(units, w - 4 * devicePixelRatio, mT + 8 * devicePixelRatio);
+  ectx.fillText("t, с", w - 4 * devicePixelRatio, h - 2 * devicePixelRatio);
+  const kx = X(Math.round(state.frame));
+  ectx.strokeStyle = "rgba(91,140,255,0.9)";
+  ectx.lineWidth = 1;
+  ectx.beginPath();
+  ectx.moveTo(kx, mT); ectx.lineTo(kx, mT + ph);
+  ectx.stroke();
+  // текущие значения — секундомер урока
+  const kk = Math.min(n - 1, Math.round(state.frame));
+  $("einfo").innerHTML = series.map(s =>
+    `<span style="color:${s.color}">— ${s.lbl}(t)</span><br>` +
+    `${s.lbl} = ${Math.abs(s.arr[kk]) >= 100 ? s.arr[kk].toFixed(0)
+      : s.arr[kk].toFixed(2)} ${units.replace(/^[A-Za-zА-Яа-я_]+, /, "")}`
+  ).join("<br>") + `<br>t = ${fr[kk][0].toFixed(2)} с`;
+}
+
 function drawMomentsPanel(scene, w, h) {
   const n = scene.frames.length;
   if (n < 2) return;
@@ -2483,9 +3328,41 @@ function drawRotPanel(scene, w, h) {
     `ω = ${omNow.toFixed(1)} °/с`;
 }
 
+// Заголовок панели графиков — ЧТО именно рисует drawEnergy для этой
+// сцены (моменты, p(h), работы, силы, доли, v и координата): раньше
+// везде висело «Скорость и координата», даже у графиков p(h) и M₁/M₂.
+function graphTitle(scene) {
+  if (scene.momentVecs && scene.momentVecs.length >= 2 &&
+      ["levers", "com_beam", "bent_rod"].includes(scene.id))
+    return "Моменты сил";
+  if (scene.id === "moment" || scene.id === "com_plate")
+    return "Угол и угловая скорость";
+  if (scene.section === "hydro") {
+    return {
+      snow_shoes:      "Глубина в снегу",
+      hydro_pressure:  "Давление от глубины",
+      vessels:        "Уровни жидкости",
+      press:          "Работы поршней",
+      archimedes:     "Силы: F_A, T, mg",
+      float_block:    "Доля погружения",
+      float_liquids:  "Доля погружения",
+      float_conditions: "Доля погружения",
+    }[scene.id] || "Гидростатика";
+  }
+  // v и координата главной оси сцены (броски/падения — высота y)
+  const { axis } = plotSeries(scene);
+  return axis === "y" ? "Скорость v_y и высота" : "Скорость и координата";
+}
+
 function drawEnergy() {
   const scene = state.cur;
   if (!scene) return;
+  // заголовок — по смыслу графика ЭТОЙ сцены
+  const et = document.getElementById("etitle");
+  if (et) {
+    const gt = graphTitle(scene);
+    if (et.textContent !== gt) et.textContent = gt;
+  }
   const r = ep.getBoundingClientRect();
   if (r.width < 4 || r.height < 4) return;
   if (ep.width !== Math.round(r.width * devicePixelRatio)) {
@@ -2504,6 +3381,11 @@ function drawEnergy() {
   }
   if (scene.id === "moment" || scene.id === "com_plate") {
     drawRotPanel(scene, w, h);
+    return;
+  }
+  // Гидростатика: p(h), уровни, работы пресса, F_A/T, доли погружения
+  if (scene.section === "hydro") {
+    drawHydroPanel(scene, w, h);
     return;
   }
   const { vArr, cArr, axis } = plotSeries(scene);
@@ -2815,6 +3697,7 @@ async function simulate() {
             if (m > fmax) fmax = m;
           }
       scene.fScale = fmax;
+      if (scene.section === "hydro") scene.forceNoSign = true;
     }
     if (scene.overlay === "river") {
       // Исходные скорости для разложения: из полей формы (курс и течение).

@@ -108,6 +108,40 @@ struct HangString {
     int to = 0;     // груз на нити
 };
 
+// Гидростатика: столб жидкости в сосуде (рисует UI: полупрозрачная
+// заливка + светлая поверхность). x0<x1, y0<y1 — ГРАНИЦЫ ЖИДКОСТИ в
+// мире, м; уровень — либо y1 (статичный), либо тело surfaceBody (его
+// y = текущий уровень, x игнорируется). wallTop — верх стенок сосуда
+// (стенки рисуются от y0 до wallTop), walls=false — стенки не рисовать
+// (сообщающиеся сосуды рисуют свой U-контур сами).
+struct TankSpec {
+    double x0 = 0.0, y0 = 0.0, x1 = 0.0, y1 = 0.0;
+    double wallTop = 0.0;
+    bool walls = true;
+    std::string name;    // «вода», «масло», «ртуть» (подпись у поверхности)
+    std::string color;   // hex заливки
+    double rho = 1000.0; // кг/м³ — подпись у поверхности
+    int surfaceBody = -1; // тело-уровень: y тела = текущий уровень
+    int bottomBody = -1;  // тело-дно: y тела = текущее ДНО столба
+                         // (масло над границей раздела в U-трубке)
+    bool liquid = true;  // false — рисовать стенки/рамку, жидкость —
+                         // ветка сцены (пресс: уровень = тарелка поршня)
+};
+
+// Гидростатика: поршень в цилиндре — тарелка (x0..x1, толщина) + шток
+// вверх с рукоятью. Тело body: y = ЦЕНТР тарелки (x игнорируется).
+struct PistonSpec {
+    double x0 = 0.0, x1 = 0.0;
+    double thickness = 0.12; // толщина тарелки, м
+    double rodW = 0.07;       // ширина штока, м
+    double rodLen = 0.6;      // шток вверх от центра тарелки, м
+    double topPlate = 0.0;   // перекладина-площадка ВЕРХУ штока, м
+                              // (0 — узкая Т-рукоять; >0 — площадка,
+                              //  на неё ставится груз, как на тарелку)
+    int body = -1;
+    std::string label;         // подпись у штока: «S₁», «S₂»
+};
+
 // Что рисовать поверх сцены (кроме тел и следов).
 enum class Overlay {
     None,          // чистая сцена
@@ -181,6 +215,12 @@ struct SceneMeta {
     bool leverAxes = false;
     // Статика: дуги моментов вокруг осей (знаки: по часовой — плюс).
     std::vector<MomentVec> momentVecs;
+    // Гидростатика: сосуды с жидкостями + поршни (рисует UI).
+    std::vector<TankSpec> hydroTanks;
+    std::vector<PistonSpec> hydroPistons;
+    // Гидростатика: статичные числа для HUD-строки (ключ → значение):
+    // ρ жидкостей, размеры брусков и т.п. — UI считает по кадру сам.
+    std::vector<std::pair<std::string, double>> hudValues;
     std::vector<ParamField> fields; // редактируемые параметры (форма UI)
     // Каталог стрелок сил сцены (динамика): подписи и цвета фиксированы,
     // значения — на каждый записанный кадр (Н, в осях мира).
@@ -238,6 +278,7 @@ inline std::vector<SectionInfo> sections() {
         {"kinematics", "Кинематика"},
         {"dynamics", "Динамика"},
         {"statics", "Статика"},
+        {"hydro", "Гидростатика"},
         {"mechanics", "Механика"},
     };
 }
@@ -598,6 +639,82 @@ struct BentRodParams {
     double duration = 0.0;    // с; 0 = авто
 };
 
+// == Раздел «Гидростатика» (теория: давление, Паскаль, сообщающиеся
+// сосуды, пресс, Архимед, плавание тел) ==
+
+// Гидростатическое давление: зонд опускается в закрытый бак,
+// p = p₀ + ρg·h, p₀ = F/S — давление поршня на поверхность.
+struct HydroPressureParams {
+    double liquid = 0.0; // 0 вода, 1 масло, 2 ртуть
+    double H = 4.0;      // глубина бака, м
+    double F = 400.0;   // сила на поршне, Н
+    double S = 0.25;    // площадь поршня, м²
+    double g = 9.81;
+    double duration = 10.0;
+};
+
+// Сообщающиеся сосуды (U-трубка): kind 0 — одна жидкость, уровни
+// выравниваются; kind 1 — вода слева + масло справа: в равновесии
+// ρ₁·(h₁ − y) = ρ₂·(h₂ − y) от уровня границы раздела y.
+struct VesselsParams {
+    double kind = 0.0;
+    double rho2 = 800.0; // масло справа, кг/м³ (kind 1)
+    double dh = 1.2;     // начальная разность уровней, м
+    double duration = 12.0;
+};
+
+// Гидравлический пресс: F₁/S₁ = F₂/S₂ (Паскаль), S₁h₁ = S₂h₂
+// (несжимаемая жидкость), F₁h₁ = F₂h₂ (золотое правило механики).
+struct PressParams {
+    double F1 = 200.0;   // сила на малом поршне, Н
+    double d1 = 0.2;     // диаметр малого цилиндра, м
+    double d2 = 0.8;     // диаметр большого цилиндра, м
+    double h1 = 0.2;     // ход малого поршня, м
+    double duration = 10.0;
+};
+
+// Закон Архимеда: брусок на пружине динамометра опускают в жидкость.
+// F_A = ρ_ж·g·V, вес в жидкости P = mg·(1 − ρ_ж/ρ_т).
+struct ArchimedesParams {
+    double rhoB = 2700.0; // плотность бруска (алюминий), кг/м³
+    double liquid = 0.0; // 0 вода, 1 масло, 2 ртуть
+    double a = 0.4;      // ребро куба-бруска, м
+    double g = 9.81;
+    double duration = 9.0; // кран стартует низко — ролик короткий
+};
+
+// Плавание бруска: падение в жидкость + затухающие колебания,
+// равновесие V_погр/V = ρ_т/ρ_ж (точная динамика в stepHook:
+// m·a = mg − ρ_ж·g·V_погр(h) − c·v, дно — неупругая опора).
+struct FloatParams {
+    double rhoB = 600.0; // дерево, кг/м³
+    double liquid = 0.0; // 0 вода, 1 масло, 2 ртуть
+    double a = 0.8;      // ребро куба-бруска, м
+    double g = 9.81;
+    double duration = 12.0;
+};
+
+// Плавание в трёх жидкостях: один брусок в воде, масле и ртути —
+// погружение V_погр/V = ρ_т/ρ_ж у каждой своё.
+struct FloatLiquidsParams {
+    double rhoB = 600.0;
+    double a = 0.8;
+    double g = 9.81;
+    double duration = 12.0;
+};
+
+// Условия плавания: три бруска одной жидкости — ρ_т < ρ_ж плавает,
+// ρ_т > ρ_ж тонет (в равновесии mg = ρ_ж·g·V_погр).
+struct FloatCondParams {
+    double rho1 = 240.0;  // пробка, кг/м³
+    double rho2 = 900.0;  // лёд, кг/м³
+    double rho3 = 7800.0; // сталь, кг/м³
+    double liquid = 0.0;
+    double a = 0.8;
+    double g = 9.81;
+    double duration = 12.0;
+};
+
 // == Раздел «Механика» (демо движка) ==
 
 // Двойная звезда: vFactor — множитель к круговой скорости (1 = круговая
@@ -667,6 +784,16 @@ ComBeamParams makeComBeamParams(const std::map<std::string, double>& in);
 ComPlateParams makeComPlateParams(const std::map<std::string, double>& in);
 PappusParams makePappusParams(const std::map<std::string, double>& in);
 BentRodParams makeBentRodParams(const std::map<std::string, double>& in);
+HydroPressureParams makeHydroPressureParams(
+    const std::map<std::string, double>& in);
+VesselsParams makeVesselsParams(const std::map<std::string, double>& in);
+PressParams makePressParams(const std::map<std::string, double>& in);
+ArchimedesParams makeArchimedesParams(
+    const std::map<std::string, double>& in);
+FloatParams makeFloatParams(const std::map<std::string, double>& in);
+FloatLiquidsParams makeFloatLiquidsParams(
+    const std::map<std::string, double>& in);
+FloatCondParams makeFloatCondParams(const std::map<std::string, double>& in);
 
 // Сборки сцен: настраивают World и возвращают мета-описание с фактическими
 // значениями параметров (диапазоны полей формы — здесь же).
@@ -706,6 +833,28 @@ SceneMeta buildComBeam(World& w, const ComBeamParams& p = {});
 SceneMeta buildComPlate(World& w, const ComPlateParams& p = {});
 SceneMeta buildPappus(World& w, const PappusParams& p = {});
 SceneMeta buildBentRod(World& w, const BentRodParams& p = {});
+SceneMeta buildHydroPressure(World& w, const HydroPressureParams& p = {});
+SceneMeta buildVessels(World& w, const VesselsParams& p = {});
+SceneMeta buildPress(World& w, const PressParams& p = {});
+SceneMeta buildArchimedes(World& w, const ArchimedesParams& p = {});
+SceneMeta buildFloatBlock(World& w, const FloatParams& p = {});
+SceneMeta buildFloatLiquids(World& w, const FloatLiquidsParams& p = {});
+SceneMeta buildFloatCond(World& w, const FloatCondParams& p = {});
+
+// Давление p = F/S: человек на снегу в ботинках и на лыжах. Сила
+// давления одна (F = mg), площадь опоры разная: две подошвы
+// 2·(0.30×0.12) = 720 см², две лыжи 2·(L·0.10). Снег выдерживает
+// p ≤ p_max: перегруз — квазистатическое проваливание (экспонента).
+struct SnowShoesParams {
+    double m = 60.0;     // масса человека, кг
+    double Lski = 1.65;  // длина одной лыжи, м
+    double pSnow = 4.0;  // предел прочности снега, кПа
+    double g = 9.81;
+    double duration = 6.0;
+};
+SnowShoesParams makeSnowShoesParams(
+    const std::map<std::string, double>& in);
+SceneMeta buildSnowShoes(World& w, const SnowShoesParams& p = {});
 
 // Точка входа CLI и сервера: собрать сцену по идентификатору с параметрами
 // формы. false — сцена неизвестна.
@@ -726,6 +875,9 @@ inline std::vector<std::string> sceneIds() {
         "equilibrium", "force_balance", "moment", "levers", "fixed_pulley",
         "movable_pulley", "incline_hold", "com_beam", "com_plate",
         "bent_rod", "pappus",
+        // Гидростатика
+        "hydro_pressure", "vessels", "press", "archimedes",
+        "float_block", "float_liquids", "float_conditions",
         // Механика
         "stars", "oscillator", "ballistics",
     };

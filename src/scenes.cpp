@@ -1335,6 +1335,22 @@ bool buildScene(const std::string& id, const std::map<std::string, double>& para
         meta = buildPappus(world, makePappusParams(params));
     } else if (id == "bent_rod") {
         meta = buildBentRod(world, makeBentRodParams(params));
+    } else if (id == "snow_shoes") {
+        meta = buildSnowShoes(world, makeSnowShoesParams(params));
+    } else if (id == "hydro_pressure") {
+        meta = buildHydroPressure(world, makeHydroPressureParams(params));
+    } else if (id == "vessels") {
+        meta = buildVessels(world, makeVesselsParams(params));
+    } else if (id == "press") {
+        meta = buildPress(world, makePressParams(params));
+    } else if (id == "archimedes") {
+        meta = buildArchimedes(world, makeArchimedesParams(params));
+    } else if (id == "float_block") {
+        meta = buildFloatBlock(world, makeFloatParams(params));
+    } else if (id == "float_liquids") {
+        meta = buildFloatLiquids(world, makeFloatLiquidsParams(params));
+    } else if (id == "float_conditions") {
+        meta = buildFloatCond(world, makeFloatCondParams(params));
     } else if (id == "stars") {
         meta = buildBinaryStars(world, makeStarsParams(params));
     } else if (id == "oscillator") {

@@ -215,6 +215,42 @@ std::string exportSceneJson(const scenes::SceneMeta& meta, World& world,
     f += meta.axes ? "true" : "false";
     f += ",\n\"pathDimBody\": " + std::to_string(meta.pathDimBody);
     f += ",\n\"pathDimBody2\": " + std::to_string(meta.pathDimBody2);
+    f += ",\n\"hydro\": {";
+    f += "\n\"tanks\": [";
+    for (size_t i = 0; i < meta.hydroTanks.size(); ++i) {
+        const auto& t = meta.hydroTanks[i];
+        std::snprintf(buf, sizeof(buf),
+                      "%s{\"x0\": %.10g, \"y0\": %.10g, \"x1\": %.10g, "
+                      "\"y1\": %.10g, \"wallTop\": %.10g, \"walls\": %s, "
+                      "\"name\": \"%s\", \"color\": \"%s\", "
+                      "\"rho\": %.10g, \"surfaceBody\": %d, "
+                      "\"bottomBody\": %d, \"liquid\": %s}",
+                      i ? "," : "", t.x0, t.y0, t.x1, t.y1, t.wallTop,
+                      t.walls ? "true" : "false", esc(t.name).c_str(),
+                      esc(t.color).c_str(), t.rho, t.surfaceBody,
+                      t.bottomBody, t.liquid ? "true" : "false");
+        f += buf;
+    }
+    f += "],\n\"pistons\": [";
+    for (size_t i = 0; i < meta.hydroPistons.size(); ++i) {
+        const auto& p = meta.hydroPistons[i];
+        std::snprintf(buf, sizeof(buf),
+                      "%s{\"x0\": %.10g, \"x1\": %.10g, "
+                      "\"thickness\": %.10g, \"rodW\": %.10g, "
+                      "\"rodLen\": %.10g, \"topPlate\": %.10g, "
+                      "\"body\": %d, \"label\": \"%s\"}",
+                      i ? "," : "", p.x0, p.x1, p.thickness, p.rodW,
+                      p.rodLen, p.topPlate, p.body, esc(p.label).c_str());
+        f += buf;
+    }
+    f += "],\n\"hud\": {";
+    for (size_t i = 0; i < meta.hudValues.size(); ++i) {
+        std::snprintf(buf, sizeof(buf), "%s\"%s\": %.10g",
+                      i ? "," : "", esc(meta.hudValues[i].first).c_str(),
+                      meta.hudValues[i].second);
+        f += buf;
+    }
+    f += "}}";
     f += ",\n\"forceVecs\": [";
     for (size_t i = 0; i < meta.forceVecs.size(); ++i) {
         std::string anchor;

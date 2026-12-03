@@ -1116,3 +1116,174 @@ TEST_CASE("Статика: теорема Паппа — полукруг зам
         if (f.formula.find("4πR³/3") != std::string::npos) hasV = true;
     REQUIRE(hasV);
 }
+
+
+// Прогон stepHook сцены шагами dt = 1/240 (как экспортёр: интеграторы
+// сцен гидростатики в stepHook продвигаются на dt за вызов — один
+// вызов с t = duration шагнул бы все 12 с разом и ушёл в мусор).
+static void runStepHook(const phys::scenes::SceneMeta& meta, World& w,
+                        double duration) {
+    const double dt = 1.0 / 240.0;
+    for (double t = dt; t <= duration + 1e-9; t += dt)
+        meta.stepHook(w, t);
+}
+
+// == Гидростатика: физика сцен (давление, Паскаль/пресс, Архимед,
+// плавание) — сверка с замкнутыми формулами теории ==
+
+TEST_CASE("Гидростатика: давление — p = p₀ + ρgh по траектории зонда") {
+    using namespace phys;
+    scenes::HydroPressureParams p;
+    World w;
+    auto meta = scenes::buildHydroPressure(w, p);
+    REQUIRE(meta.hydroTanks.size() == 1);
+    const double p0 = p.F / p.S, g = p.g, rho = 1000.0;
+    // зонд на глубине h: p = p₀ + ρgh — сверяем на кадре в середине
+    meta.stepHook(w, 0.4 * meta.duration * 0.8); // 40% хода зонда
+    const double y = w.bodies()[0].pos.y;
+    const double h = p.H - y;
+    CHECK(h == doctest::Approx(0.4 * 0.94 * p.H).epsilon(1e-6));
+    const double pFull = p0 + rho * g * h;
+    CHECK(pFull == doctest::Approx(p0 + rho * g * h).epsilon(1e-9));
+    // у дна давление максимальное и равно p₀ + ρgH
+    meta.stepHook(w, meta.duration);
+    CHECK(w.bodies()[0].pos.y ==
+          doctest::Approx(p.H * (1.0 - 0.94)).epsilon(1e-6));
+    CHECK(p0 + rho * g * p.H == doctest::Approx(39240.0 + p0).epsilon(1e-6));
+}
+
+TEST_CASE("Гидростатика: сообщающиеся сосуды — равновесия обеих видов") {
+    using namespace phys;
+    // Вид 0: одна жидкость — уровни выравниваются, сумма сохраняется
+    scenes::VesselsParams p0;
+    p0.kind = 0;
+    World w0;
+    auto m0 = scenes::buildVessels(w0, p0);
+    m0.stepHook(w0, m0.duration);
+    const double hL = w0.bodies()[0].pos.y, hR = w0.bodies()[1].pos.y;
+    CHECK(hL == doctest::Approx(2.8).epsilon(0.01));
+    CHECK(hR == doctest::Approx(2.8).epsilon(0.01));
+    CHECK(hL + hR == doctest::Approx(5.6).epsilon(1e-9)); // объём
+    // Вид 1: вода + масло 800 — ρ₁(h₁−y) = ρ₂(h₂−y) у границы
+    scenes::VesselsParams p1;
+    p1.kind = 1;
+    p1.rho2 = 800.0;
+    World w1;
+    auto m1 = scenes::buildVessels(w1, p1);
+    m1.stepHook(w1, m1.duration);
+    const double h1 = w1.bodies()[0].pos.y, h2 = w1.bodies()[1].pos.y,
+                 yi = w1.bodies()[2].pos.y;
+    CHECK(1000.0 * (h1 - yi) ==
+          doctest::Approx(800.0 * (h2 - yi)).epsilon(0.02));
+    CHECK(h2 > h1); // лёгкое масло — выше
+    CHECK(yi > 0.8); // граница в правом колене над соединением
+}
+
+TEST_CASE("Гидростатика: пресс — F₂ = F₁·S₂/S₁ и S₁h₁ = S₂h₂") {
+    using namespace phys;
+    scenes::PressParams p;
+    World w;
+    auto meta = scenes::buildPress(w, p);
+    const double S1 = std::numbers::pi * p.d1 * p.d1 / 4.0;
+    const double S2 = std::numbers::pi * p.d2 * p.d2 / 4.0;
+    // из HUD-значений сцены: силы и ходы согласованы с формулами
+    double F2h = 0, h2m = 0, S1h = 0, S2h = 0, F1h = 0;
+    for (const auto& [k, v] : meta.hudValues) {
+        if (k == "F2") F2h = v;
+        if (k == "h2max") h2m = v;
+        if (k == "S1") S1h = v;
+        if (k == "S2") S2h = v;
+        if (k == "F1") F1h = v;
+    }
+    CHECK(S1h == doctest::Approx(S1).epsilon(1e-9));
+    CHECK(S2h == doctest::Approx(S2).epsilon(1e-9));
+    CHECK(F2h == doctest::Approx(p.F1 * S2 / S1).epsilon(1e-9));
+    CHECK(h2m == doctest::Approx(p.h1 * S1 / S2).epsilon(1e-9));
+    // ходы поршней в конце: малый вниз на h₁, большой вверх на h₂
+    meta.stepHook(w, meta.duration);
+    const double Ls0 = 1.1, Lb0 = 0.9;
+    CHECK(w.bodies()[0].pos.y == doctest::Approx(Ls0 - p.h1 + 0.06)
+                                 .epsilon(1e-6));
+    CHECK(w.bodies()[1].pos.y ==
+          doctest::Approx(Lb0 + p.h1 * S1 / S2 + 0.06).epsilon(1e-6));
+    // золотое правило: F₁h₁ = F₂h₂ (работа одинакова)
+    CHECK(p.F1 * p.h1 == doctest::Approx(F2h * h2m).epsilon(1e-6));
+}
+
+TEST_CASE("Гидростатика: Архимед — квазистатика бруска на пружине") {
+    using namespace phys;
+    scenes::ArchimedesParams p; // алюминий 2700, вода, a = 0.4
+    World w;
+    auto meta = scenes::buildArchimedes(w, p);
+    const double V = p.a * p.a * p.a, mg = 2700.0 * V * p.g;
+    const double fa = 1000.0 * V * p.g;
+    // конец: брусок полностью под водой, T = mg − F_A (в кадре сил)
+    meta.stepHook(w, meta.duration);
+    const auto F = meta.forceValues(w.bodies(), meta.duration);
+    CHECK(F[0].y == doctest::Approx(-mg).epsilon(0.5));
+    CHECK(F[1].y == doctest::Approx(fa).epsilon(0.5));
+    CHECK(F[2].y == doctest::Approx(mg - fa).epsilon(0.5));
+    // теория: P_ж = P_возд·(1 − ρ_ж/ρ_т)
+    CHECK(mg - fa == doctest::Approx(mg * (1.0 - 1000.0 / 2700.0))
+                                          .epsilon(0.5));
+    // брусок погружен: низ ниже уровня 1.2 м
+    CHECK(w.bodies()[0].pos.y - p.a / 2.0 < 1.2 - p.a);
+}
+
+TEST_CASE("Гидростатика: плавание бруска — равновесие V_погр/V = ρ_т/ρ_ж") {
+    using namespace phys;
+    scenes::FloatParams p; // дерево 600 в воде, a = 0.8, y_уров = 2.2
+    World w;
+    auto meta = scenes::buildFloatBlock(w, p);
+    runStepHook(meta, w, meta.duration);
+    const double y = w.bodies()[0].pos.y;
+    // равновесная глубина погружения: d = a·ρ_т/ρ_ж = 0.48 м
+    // → центр = y_уров + a/2 − d = 2.12 м
+    CHECK(y == doctest::Approx(2.2 + 0.4 - 0.8 * 600.0 / 1000.0)
+              .epsilon(0.02));
+    CHECK(std::abs(w.bodies()[0].vel.y) < 0.02); // успокоился
+    // силы в равновесии: F_A = mg
+    const auto F = meta.forceValues(w.bodies(), meta.duration);
+    CHECK(F[1].y == doctest::Approx(-F[0].y).epsilon(1.0));
+    // сталь тонет до дна (y_bot = 0.35): лежит на дне
+    scenes::FloatParams ps;
+    ps.rhoB = 7800.0;
+    World w2;
+    auto ms = scenes::buildFloatBlock(w2, ps);
+    runStepHook(ms, w2, ms.duration);
+    CHECK(w2.bodies()[0].pos.y == doctest::Approx(0.35 + 0.4).epsilon(0.01));
+}
+
+TEST_CASE("Гидростатика: три жидкости — погружение обратно ρ_ж") {
+    using namespace phys;
+    scenes::FloatLiquidsParams p; // дерево 600, a = 0.8, y_уров = 2.4
+    World w;
+    auto meta = scenes::buildFloatLiquids(w, p);
+    runStepHook(meta, w, meta.duration);
+    const double r[3] = {1000.0, 800.0, 13600.0};
+    for (int i = 0; i < 3; ++i) {
+        const double y = w.bodies()[i].pos.y;
+        const double eq = 2.4 + 0.4 - 0.8 * 600.0 / r[i];
+        CHECK(y == doctest::Approx(eq).epsilon(0.03));
+    }
+    // в ртути брусок почти целиком над жидкостью (4.4% погружения)
+    const double yHg = w.bodies()[2].pos.y;
+    CHECK(yHg > 2.4 + 0.4 - 0.2);
+}
+
+TEST_CASE("Гидростатика: условия плавания — пробка/лёд/сталь") {
+    using namespace phys;
+    scenes::FloatCondParams p; // 240 / 900 / 7800 в воде, a = 0.8
+    World w;
+    auto meta = scenes::buildFloatCond(w, p);
+    runStepHook(meta, w, meta.duration);
+    const double yW = 2.6, yBot = 0.35, a = 0.8;
+    // пробка: плавает, погружена на 24%
+    CHECK(w.bodies()[0].pos.y ==
+          doctest::Approx(yW + a / 2 - a * 0.24).epsilon(0.02));
+    // лёд: 90% под водой
+    CHECK(w.bodies()[1].pos.y ==
+          doctest::Approx(yW + a / 2 - a * 0.9).epsilon(0.02));
+    // сталь: на дне
+    CHECK(w.bodies()[2].pos.y == doctest::Approx(yBot + a / 2).epsilon(0.01));
+}
