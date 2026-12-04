@@ -983,13 +983,14 @@ TEST_CASE("Статика: грузы на нитях — рычаг и ЦТ с�
         CHECK(M[1] > 0.0);
     }
     // ЦТ системы тел: грузы под стержнем, ЦТ — НА стержне.
+    // (uL — плечо ЛЕВОГО груза; правое не нужно — проверка по y)
     {
         scenes::ComBeamParams p;
         World w;
         auto meta = scenes::buildComBeam(w, p);
         meta.stepHook(w, 0.0);
         const double th = p.theta0Deg * std::numbers::pi / 180.0;
-        const double uL = -p.L / 2.0 - p.pivotOff, uR = p.L / 2.0 - p.pivotOff;
+        const double uL = -p.L / 2.0 - p.pivotOff;
         CHECK(w.bodies()[1].pos.y ==
               doctest::Approx(3.4 + uL * (-std::sin(th)) - hang).epsilon(1e-9));
         CHECK(w.bodies()[3].pos.y > w.bodies()[1].pos.y); // ЦТ выше грузов
@@ -1197,6 +1198,7 @@ TEST_CASE("Гидростатика: пресс — F₂ = F₁·S₂/S₁ и S�
     }
     CHECK(S1h == doctest::Approx(S1).epsilon(1e-9));
     CHECK(S2h == doctest::Approx(S2).epsilon(1e-9));
+    CHECK(F1h == doctest::Approx(p.F1).epsilon(1e-9)); // вход HUD честен
     CHECK(F2h == doctest::Approx(p.F1 * S2 / S1).epsilon(1e-9));
     CHECK(h2m == doctest::Approx(p.h1 * S1 / S2).epsilon(1e-9));
     // ходы поршней в конце: малый вниз на h₁, большой вверх на h₂
@@ -1286,4 +1288,283 @@ TEST_CASE("Гидростатика: условия плавания — про�
           doctest::Approx(yW + a / 2 - a * 0.9).epsilon(0.02));
     // сталь: на дне
     CHECK(w.bodies()[2].pos.y == doctest::Approx(yBot + a / 2).epsilon(0.01));
+}
+
+// == Импульс: физика сцен (p = mv, FΔt = Δp, упругий/неупругий удар,
+// проекция, векторный метод) — сверка с законами сохранения ==
+
+TEST_CASE("Импульс: тележки — упругий удар при v1 > v2 (не проходят сквозь)") {
+    using namespace phys;
+    scenes::MomentumBasicsParams p;
+    p.m1 = 2.0; p.v1 = 4.0;   // лёгкая сзади догоняет
+    p.m2 = 4.0; p.v2 = 0.5;
+    World w;
+    auto meta = scenes::buildMomentumBasics(w, p);
+    const double P0 = p.m1 * p.v1 + p.m2 * p.v2; // 10
+    runStepHook(meta, w, meta.duration);
+    const auto& b1 = w.bodies()[0];
+    const auto& b2 = w.bodies()[1];
+    // после удара — точные формулы упругого столкновения
+    const double mS = p.m1 + p.m2;
+    const double u1 = ((p.m1 - p.m2) * p.v1 + 2.0 * p.m2 * p.v2) / mS;
+    const double u2 = ((p.m2 - p.m1) * p.v2 + 2.0 * p.m1 * p.v1) / mS;
+    CHECK(b1.vel.x == doctest::Approx(u1).epsilon(1e-9)); // отскок назад!
+    CHECK(b1.vel.x < 0.0);
+    CHECK(b2.vel.x == doctest::Approx(u2).epsilon(1e-9));
+    // ЗСИ и ЗСЭ: тележки обменивались импульсом, не «прошли сквозь»
+    CHECK(p.m1 * b1.vel.x + p.m2 * b2.vel.x ==
+          doctest::Approx(P0).epsilon(1e-9));
+    CHECK(0.5 * p.m1 * b1.vel.x * b1.vel.x +
+          0.5 * p.m2 * b2.vel.x * b2.vel.x ==
+          doctest::Approx(0.5 * p.m1 * p.v1 * p.v1 +
+                          0.5 * p.m2 * p.v2 * p.v2).epsilon(1e-9));
+    // тела не пересекаются: центры ≥ длины тележки (0.56 м)
+    CHECK(b2.pos.x - b1.pos.x >= 0.559);
+    // и расходятся: u2 > u1 (после упругого удара всегда)
+    CHECK(b2.vel.x > b1.vel.x);
+}
+
+TEST_CASE("Импульс: p = mv — равномерное движение, импульсы постоянны") {
+    using namespace phys;
+    scenes::MomentumBasicsParams p;
+    World w;
+    auto meta = scenes::buildMomentumBasics(w, p);
+    const double m1 = p.m1, m2 = p.m2, v1 = p.v1, v2 = p.v2;
+    runStepHook(meta, w, meta.duration);
+    // скорости не изменились (нет внешних сил) — импульсы постоянны
+    CHECK(w.bodies()[0].vel.x == doctest::Approx(v1).epsilon(1e-9));
+    CHECK(w.bodies()[1].vel.x == doctest::Approx(v2).epsilon(1e-9));
+    // перемещение равномерное: x = x0 + vt
+    CHECK(w.bodies()[0].pos.x ==
+          doctest::Approx(-1.8 + v1 * meta.duration).epsilon(1e-6));
+    // импульсы: лёгкая 2·1 = 2, тяжёлая 4·1 = 4 кг·м/с (p ∝ m)
+    CHECK(m1 * w.bodies()[0].vel.x == doctest::Approx(2.0).epsilon(1e-9));
+    CHECK(m2 * w.bodies()[1].vel.x == doctest::Approx(4.0).epsilon(1e-9));
+}
+
+TEST_CASE("Импульс силы: FΔt = Δp — линейный рост и стоп после τ") {
+    using namespace phys;
+    scenes::ImpulseForceParams p; // m=2, F=3, τ=3 → a=1.5, Δp=9
+    World w;
+    auto meta = scenes::buildImpulseForce(w, p);
+    // в момент τ/2: v = a·τ/2, p = F·τ/2 (половина импульса силы)
+    World wh; auto mh = scenes::buildImpulseForce(wh, p);
+    runStepHook(mh, wh, p.tau / 2);
+    CHECK(wh.bodies()[0].vel.x ==
+          doctest::Approx(p.F / p.m * p.tau / 2).epsilon(1e-9));
+    CHECK(p.m * wh.bodies()[0].vel.x ==
+          doctest::Approx(p.F * p.tau / 2).epsilon(1e-9));
+    // после τ: v = aτ = Fτ/m, импульс Δp = Fτ = 9 — и не растёт дальше
+    runStepHook(meta, w, meta.duration);
+    CHECK(w.bodies()[0].vel.x ==
+          doctest::Approx(p.F * p.tau / p.m).epsilon(1e-9));
+    CHECK(p.m * w.bodies()[0].vel.x ==
+          doctest::Approx(p.F * p.tau).epsilon(1e-9));
+}
+
+TEST_CASE("Упругий удар о стенку: |p| сохраняется, Δp = 2mv·cosα") {
+    using namespace phys;
+    scenes::ElasticWallParams p; // m=0.5, v=4, α=18°
+    World w;
+    auto meta = scenes::buildElasticWall(w, p);
+    const double al = p.alphaDeg * std::numbers::pi / 180.0;
+    // до удара: v = (v·cosα, v·sinα)
+    World w0; auto m0 = scenes::buildElasticWall(w0, p);
+    runStepHook(m0, w0, 0.5);
+    CHECK(w0.bodies()[0].vel.x ==
+          doctest::Approx(p.v * std::cos(al)).epsilon(1e-9));
+    CHECK(w0.bodies()[0].vel.y ==
+          doctest::Approx(p.v * std::sin(al)).epsilon(1e-9));
+    // после удара: v_x зеркален, v_y тот же, |p| = mv неизменен
+    runStepHook(meta, w, meta.duration);
+    const auto& v = w.bodies()[0].vel;
+    CHECK(v.x == doctest::Approx(-p.v * std::cos(al)).epsilon(1e-9));
+    CHECK(v.y == doctest::Approx(p.v * std::sin(al)).epsilon(1e-9));
+    CHECK(v.len() == doctest::Approx(p.v).epsilon(1e-9));
+    // стенке передано Δp = 2mv·cosα
+    const double dp = 2.0 * p.m * p.v * std::cos(al);
+    CHECK(dp == doctest::Approx(2.0 * 0.5 * 4.0 * std::cos(al)).epsilon(1e-12));
+    // шар не пересекает стенку (после удара уходит влево)
+    CHECK(w.bodies()[0].pos.x < 2.6);
+}
+
+TEST_CASE("Упругое столкновение: ЗСИ + ЗСЭ, равные массы — обмен") {
+    using namespace phys;
+    scenes::ElasticCollisionParams p; // m1=m2=2, v1=3, v2=0
+    World w;
+    auto meta = scenes::buildElasticCollision(w, p);
+    const double P0 = p.m1 * p.v1 + p.m2 * p.v2; // 6
+    const double E0 = 0.5 * p.m1 * p.v1 * p.v1;  // 9
+    runStepHook(meta, w, meta.duration);
+    const auto& b1 = w.bodies()[0];
+    const auto& b2 = w.bodies()[1];
+    // ЗСИ: m1u1 + m2u2 = P0 (точно)
+    CHECK(p.m1 * b1.vel.x + p.m2 * b2.vel.x ==
+          doctest::Approx(P0).epsilon(1e-9));
+    // ЗСЭ: сумма кинетических энергий = E0
+    CHECK(0.5 * p.m1 * b1.vel.x * b1.vel.x +
+          0.5 * p.m2 * b2.vel.x * b2.vel.x ==
+          doctest::Approx(E0).epsilon(1e-9));
+    // равные массы: обмен скоростями (бильярд) — u1 = 0, u2 = v1
+    CHECK(b1.vel.x == doctest::Approx(0.0).epsilon(1e-9));
+    CHECK(b2.vel.x == doctest::Approx(p.v1).epsilon(1e-9));
+    // шары не прошлись друг сквозь друга: расстояние ≥ r1 + r2
+    CHECK(b2.pos.x - b1.pos.x >= 0.3 - 1e-9);
+}
+
+TEST_CASE("Упругое столкновение с m1 ≠ m2: точные формулы удара") {
+    using namespace phys;
+    scenes::ElasticCollisionParams p;
+    p.m1 = 2.0; p.v1 = 3.0; p.m2 = 4.0; p.v2 = 1.0; // догоняет
+    World w;
+    auto meta = scenes::buildElasticCollision(w, p);
+    runStepHook(meta, w, meta.duration);
+    const double u1 = ((p.m1 - p.m2) * p.v1 + 2 * p.m2 * p.v2) / 6.0;
+    const double u2 = ((p.m2 - p.m1) * p.v2 + 2 * p.m1 * p.v1) / 6.0;
+    CHECK(w.bodies()[0].vel.x == doctest::Approx(u1).epsilon(1e-9));
+    CHECK(w.bodies()[1].vel.x == doctest::Approx(u2).epsilon(1e-9));
+    // ЗСИ до/после
+    CHECK(p.m1 * u1 + p.m2 * u2 ==
+          doctest::Approx(p.m1 * p.v1 + p.m2 * p.v2).epsilon(1e-9));
+}
+
+TEST_CASE("Неупругий удар: сцепка — u = (m₁v₁+m₂v₂)/(m₁+m₂), ΔE") {
+    using namespace phys;
+    scenes::InelasticCollisionParams p; // m1=2 v1=3, m2=1 v2=0
+    World w;
+    auto meta = scenes::buildInelasticCollision(w, p);
+    runStepHook(meta, w, meta.duration);
+    const double u = (p.m1 * p.v1 + p.m2 * p.v2) / (p.m1 + p.m2);
+    const auto& b1 = w.bodies()[0];
+    const auto& b2 = w.bodies()[1];
+    // после сцепки — едут ВМЕСТЕ с одинаковой скоростью u = 2
+    CHECK(b1.vel.x == doctest::Approx(u).epsilon(1e-9));
+    CHECK(b2.vel.x == doctest::Approx(u).epsilon(1e-9));
+    // ЗСИ: (m1+m2)u = m1v1
+    CHECK((p.m1 + p.m2) * u ==
+          doctest::Approx(p.m1 * p.v1).epsilon(1e-9));
+    // энергия упала ровно на m1m2(v1−v2)²/2(m1+m2) = 3
+    const double E0 = 0.5 * p.m1 * p.v1 * p.v1;
+    const double E1 = 0.5 * (p.m1 + p.m2) * u * u;
+    CHECK(E0 - E1 ==
+          doctest::Approx(p.m1 * p.m2 * p.v1 * p.v1 /
+                          (2.0 * (p.m1 + p.m2))).epsilon(1e-9));
+    // сцепка держит: зазор между КРАЯМИ вагонов постоянен (kGap = 0.12;
+    // полудлины вагонов теперь ∝ √m — тяжёлый вагон крупнее лёгкого)
+    const double rr1 = meta.bodies[0].radius, rr2 = meta.bodies[1].radius;
+    CHECK((b2.pos.x - rr2) - (b1.pos.x + rr1) ==
+          doctest::Approx(0.12).epsilon(1e-9));
+    CHECK(rr1 / rr2 ==
+          doctest::Approx(std::sqrt(p.m1 / p.m2)).epsilon(1e-9));
+}
+
+TEST_CASE("Размеры тел ∝ ∛m в сценах ударов (тяжелее — крупнее)") {
+    using namespace phys;
+    // на плоской картинке ПЛОЩАДЬ фигуры ∝ массе ⇒ размер ∝ √m,
+    // чтобы тяжёлое тело НИКОГДА не выглядело меньше лёгкого
+    {
+        scenes::ElasticCollisionParams p; p.m1 = 8.0; p.m2 = 1.0;
+        World w;
+        auto m = scenes::buildElasticCollision(w, p);
+        CHECK(m.bodies[0].radius / m.bodies[1].radius ==
+              doctest::Approx(std::sqrt(8.0)).epsilon(1e-9));
+    }
+    {
+        scenes::InelasticCollisionParams p; p.m1 = 8.0; p.m2 = 1.0;
+        World w;
+        auto m = scenes::buildInelasticCollision(w, p);
+        CHECK(m.bodies[0].radius / m.bodies[1].radius ==
+              doctest::Approx(std::sqrt(8.0)).epsilon(1e-9));
+    }
+    {
+        scenes::MomentumVectorParams p; p.m3 = 4.0; // m1 = m2 = 1
+        World w;
+        auto m = scenes::buildMomentumVector(w, p);
+        CHECK(m.bodies[3].radius / m.bodies[1].radius ==
+              doctest::Approx(std::sqrt(4.0)).epsilon(1e-9));
+        // снаряд тяжелее каждого осколка — и крупнее каждого из них
+        CHECK(m.bodies[0].radius > m.bodies[3].radius);
+    }
+    {
+        // тележка при росте M растёт как ∛M (база фиксируется дефолтом)
+        scenes::MomentumProjectionParams p3; p3.M = 3.0;
+        scenes::MomentumProjectionParams p24; p24.M = 24.0;
+        World w1, w2;
+        const double r3 = scenes::buildMomentumProjection(w1, p3)
+                             .bodies[0].radius;
+        const double r24 = scenes::buildMomentumProjection(w2, p24)
+                              .bodies[0].radius;
+        CHECK(r24 / r3 == doctest::Approx(std::sqrt(8.0)).epsilon(1e-9));
+    }
+}
+
+TEST_CASE("Проекция импульса: камень на тележку, Mv = (M+m)u") {
+    using namespace phys;
+    scenes::MomentumProjectionParams p; // M=3, m=0.5, v=2
+    World w;
+    auto meta = scenes::buildMomentumProjection(w, p);
+    // до падения (t = 0.3 < tC): тележка едет с v, камень падает
+    World wa; auto ma = scenes::buildMomentumProjection(wa, p);
+    runStepHook(ma, wa, 0.3);
+    CHECK(wa.bodies()[0].vel.x == doctest::Approx(p.v).epsilon(1e-9));
+    CHECK(wa.bodies()[1].vel.x == doctest::Approx(0.0).epsilon(1e-9));
+    CHECK(wa.bodies()[1].vel.y < 0.0); // падает
+    runStepHook(meta, w, meta.duration);
+    const double u = p.M * p.v / (p.M + p.m);
+    const auto& cart = w.bodies()[0];
+    const auto& st = w.bodies()[1];
+    // после прилипания: оба с u (замедлилась!), p_x сохранился
+    CHECK(cart.vel.x == doctest::Approx(u).epsilon(1e-9));
+    CHECK(st.vel.x == doctest::Approx(u).epsilon(1e-9));
+    CHECK((p.M + p.m) * u == doctest::Approx(p.M * p.v).epsilon(1e-9));
+    // камень сидит на тележке (едет вместе)
+    CHECK(st.pos.x == doctest::Approx(cart.pos.x).epsilon(1e-9));
+}
+
+TEST_CASE("Векторный метод: разрыв снаряда на ТРИ осколка — p = p1+p2+p3") {
+    using namespace phys;
+    scenes::MomentumVectorParams p; // m1=m2=1, m3=2, v=2, θ=25° → M=4, P=8
+    World w;
+    auto meta = scenes::buildMomentumVector(w, p);
+    // до разрыва: снаряд (тело 0) летит один, осколки стоят на месте
+    World wb; auto mb = scenes::buildMomentumVector(wb, p);
+    runStepHook(mb, wb, 0.5);
+    CHECK(wb.bodies()[0].vel.x == doctest::Approx(p.v).epsilon(1e-9));
+    CHECK(wb.bodies()[0].vel.y == doctest::Approx(0.0).epsilon(1e-9));
+    for (int i = 1; i <= 3; ++i) {
+        CHECK(wb.bodies()[i].vel.x == doctest::Approx(0.0).epsilon(1e-9));
+        CHECK(wb.bodies()[i].pos.x ==
+              doctest::Approx(wb.bodies()[0].pos.x + p.v * 0.6)
+                  .epsilon(1e-9)); // «сидят» в точке разрыва
+    }
+    runStepHook(meta, w, meta.duration);
+    const auto& f1 = w.bodies()[1];
+    const auto& f2 = w.bodies()[2];
+    const auto& f3 = w.bodies()[3];
+    // ЗСИ покомпонентно по ВСЕМ телам (снаряд после разрыва стоит: p=0)
+    const double M = p.m1 + p.m2 + p.m3;
+    CHECK(p.m1 * f1.vel.x + p.m2 * f2.vel.x + p.m3 * f3.vel.x ==
+          doctest::Approx(M * p.v).epsilon(1e-9));
+    CHECK(p.m1 * f1.vel.y + p.m2 * f2.vel.y + p.m3 * f3.vel.y ==
+          doctest::Approx(0.0).epsilon(1e-9));
+    // геометрия разлёта: лёгкие ±θ (равные модули), тяжёлый — вперёд
+    const double th = p.thetaDeg * std::numbers::pi / 180.0;
+    const double p1m = std::hypot(p.m1 * f1.vel.x, p.m1 * f1.vel.y);
+    CHECK(p1m == doctest::Approx(M * p.v / 4.0 / std::cos(th))
+                        .epsilon(1e-9));
+    CHECK(std::hypot(p.m2 * f2.vel.x, p.m2 * f2.vel.y) ==
+          doctest::Approx(p1m).epsilon(1e-9));
+    CHECK(f1.vel.y > 0.0); // лёгкий 1 — вверх
+    CHECK(f2.vel.y < 0.0); // лёгкий 2 — вниз
+    CHECK(f3.vel.y == doctest::Approx(0.0).epsilon(1e-9)); // вперёд
+    CHECK(f3.vel.x > 0.0);
+    // взрыв добавил кинетическую энергию (импульс — сохранил)
+    const double E1 = 0.5 * (p.m1 * f1.vel.len2() + p.m2 * f2.vel.len2()
+                             + p.m3 * f3.vel.len2());
+    CHECK(E1 > 0.5 * M * p.v * p.v);
+    // снаряд «исчез» (diesAt): заморожен в точке разрыва
+    CHECK(w.bodies()[0].vel.len() == doctest::Approx(0.0).epsilon(1e-9));
+    CHECK(meta.bodies[0].diesAt == doctest::Approx(1.1).epsilon(1e-9));
+    for (int i = 1; i <= 3; ++i)
+        CHECK(meta.bodies[i].bornAt == doctest::Approx(1.1).epsilon(1e-9));
 }

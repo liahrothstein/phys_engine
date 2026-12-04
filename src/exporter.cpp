@@ -291,6 +291,11 @@ std::string exportSceneJson(const scenes::SceneMeta& meta, World& world,
         bodyJson = buf;
         // Буква «O» у оси вращения тела (ось рычага, шкив, штырь)
         if (b.axisO) bodyJson += ",\"axisO\": true";
+        // Рождение/смерть тела (разрыв снаряда: скрытые тела)
+        if (b.bornAt > 0.0)
+            bodyJson += ",\"bornAt\": " + std::to_string(b.bornAt);
+        if (b.diesAt > 0.0)
+            bodyJson += ",\"diesAt\": " + std::to_string(b.diesAt);
         // Пластина: контур в местных координатах (метры)
         if (!b.poly.empty()) {
             bodyJson += ",\"poly\": [";

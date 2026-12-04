@@ -1357,6 +1357,24 @@ bool buildScene(const std::string& id, const std::map<std::string, double>& para
         meta = buildOscillator(world, makeOscParams(params));
     } else if (id == "ballistics") {
         meta = buildBallistics(world, makeBalParams(params));
+    } else if (id == "momentum_basics") {
+        meta = buildMomentumBasics(world, makeMomentumBasicsParams(params));
+    } else if (id == "impulse_force") {
+        meta = buildImpulseForce(world, makeImpulseForceParams(params));
+    } else if (id == "elastic_wall") {
+        meta = buildElasticWall(world, makeElasticWallParams(params));
+    } else if (id == "elastic_collision") {
+        meta = buildElasticCollision(
+            world, makeElasticCollisionParams(params));
+    } else if (id == "inelastic_collision") {
+        meta = buildInelasticCollision(
+            world, makeInelasticCollisionParams(params));
+    } else if (id == "momentum_projection") {
+        meta = buildMomentumProjection(
+            world, makeMomentumProjectionParams(params));
+    } else if (id == "momentum_vector") {
+        meta = buildMomentumVector(
+            world, makeMomentumVectorParams(params));
     } else {
         return false;
     }

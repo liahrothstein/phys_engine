@@ -149,6 +149,8 @@ def pack_scene(data: dict) -> dict:
         "momentVecs": moment_vecs,
         # Гидростатика: сосуды/поршни/HUD-числа (целиком, как в JSON)
         "hydro": data.get("hydro", None),
+        # HUD-числа прочих разделов (импульс: массы, p, u, t_c…)
+        "hud": data.get("hud", None),
         **river,
         "nFrames": n,
         "times": b64(times),
@@ -247,6 +249,7 @@ function makeScene(raw) {
     armDims: raw.armDims || [],
     momentVecs: raw.momentVecs || [],
     hydro: raw.hydro || null, // сосуды/поршни/HUD-числа гидростатики
+    hud: raw.hud || null, // HUD-числа прочих разделов (импульс)
     bodies: raw.bodies, frames, E0: raw.E0,
   };
 }

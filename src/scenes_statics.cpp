@@ -115,7 +115,8 @@ SceneMeta buildEquilibrium(World& w, const EquilibriumParams& p) {
     meta.id = "equilibrium";
     meta.section = "statics";
     meta.title = "Три вида равновесия";
-    char sub[300];
+    // 400: литеральный текст + худший случай %.1f (99 байт по GCC)
+    char sub[400];
     std::snprintf(sub, sizeof(sub),
                   "все три шарика выведены из положения равновесия на "
                   "x₀ = %.1f м и отпущены: яма возвращает (устойчивое, "

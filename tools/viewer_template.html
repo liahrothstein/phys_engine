@@ -304,6 +304,8 @@ function viewOf(scene) {
       if (b[1] + r > maxY) maxY = b[1] + r;
     }
   });
+  // Импульс: рамка с запасом — стрелки импульсов и подписи над телами
+  if (scene.section === "momentum") { minY -= 0.9; maxY += 1.4; }
   // Вырожденная ось (вертикальное падение) — расширяем от другой оси.
   if (maxX - minX < 1e-3) {
     const midX = (minX + maxX) / 2;
@@ -1277,6 +1279,9 @@ function draw() {
 
   // ---------- Гидростатика: сосуды с жидкостями (за телами) ----------
   if (scene.hydro) drawHydro(scene, st, view, w, h);
+  // ---------- Импульс: стрелки p⃗ и построения (поверх тел) ----------
+  if (scene.section === "momentum")
+    hydroOverlays.push(() => drawMomentumScene(scene, st, view, w, h));
 
   // ---------- Статика: «мебель» сцены (за телами) ----------
   // Криволинейные дорожки (три вида равновесия): параболы + штриховка
@@ -1599,6 +1604,11 @@ function draw() {
     ctx.beginPath();
     let started = false;
     for (let k = 0; k <= n; k += Math.max(1, Math.floor(n / 600))) {
+      const tf = scene.frames[k][0];
+      // след — только видимым кадрам тела (до bornAt осколок «не родился»,
+      // после diesAt снаряд «исчез»)
+      if (bm.bornAt > 0 && tf < bm.bornAt - 1e-9) continue;
+      if (bm.diesAt > 0 && tf >= bm.diesAt - 1e-9) continue;
       const p = project(scene.frames[k][1][bi], view, w, h);
       if (!started) { ctx.moveTo(p[0], p[1]); started = true; }
       else ctx.lineTo(p[0], p[1]);
@@ -1613,6 +1623,10 @@ function draw() {
   // тел (заливка нижней тележки закрашивала m₁g бруска)
   const arrowJobs = [];
   scene.bodies.forEach((bm, bi) => {
+    // Разрыв снаряда: тело ещё не родилось (bornAt) или уже исчезло
+    // (diesAt) — не рисуем (позиция в кадрах остаётся для рамки/графиков)
+    if (bm.bornAt > 0 && st.t < bm.bornAt - 1e-9) return;
+    if (bm.diesAt > 0 && st.t >= bm.diesAt - 1e-9) return;
     const p = project(st.bodies[bi], view, w, h);
     // Точка тела — одинаковый ЭКРАННЫЙ размер на любом масштабе:
     // физический радиус × масштаб давал на крупных сценах (падение с
@@ -3199,6 +3213,372 @@ function drawRotPanel(scene, w, h) {
     `ω = ${omNow.toFixed(1)} °/с`;
 }
 
+// ---------- Импульс: стрелки p⃗ и построения раздела «momentum» ----------
+// Рисуется гидрооверлеем (после заливок тел): стрелки не прячутся под
+// телами — тот же урок, что у F₂ пресса. Подписи несут числа (кг·м/с).
+function drawMomentumScene(scene, st, view, w, h) {
+  // HUD-числа: экспортёр кладёт их внутрь hydro.hud (как у гидростатики)
+  const hud = (scene.hydro && scene.hydro.hud) || scene.hud || {};
+  const P = (x, y) => project([x, y], view, w, h);
+  const mOf = i => (scene.bodies[i] && scene.bodies[i].mass) || 0;
+  // масштаб стрелок p⃗: 85px на максимум |m·v| прогона (как силы)
+  const kP = 85 * devicePixelRatio / Math.max(scene.pScale || 1e-6, 1e-6);
+  // стрелка импульса тела i: p⃗ = mv⃗ из центра тела + подпись с числом
+  const pArrow = (i, lbl, color, side) => {
+    const b = st.bodies[i], m = mOf(i);
+    if (!b) return;
+    const px = m * b[2], py = m * b[3];
+    if (Math.hypot(px, py) * kP < 3 * devicePixelRatio) return;
+    drawVector(P(b[0], b[1]), px, py, color,
+               `${lbl} = ${(m * Math.hypot(b[2], b[3])).toFixed(1)} кг·м/с`,
+               kP, side === undefined ? -1 : side);
+  };
+  const caption = (text, y) =>
+    placeLabel(text, "#8b96b3", P(0, y)[0], P(0, y)[1], 0, -1, 12);
+
+  if (scene.id === "momentum_basics") {
+    pArrow(0, "p₁", "#5aa8e8");
+    pArrow(1, "p₂", "#ffb347");
+    // суммарный импульс системы — жёлтая стрелка над тележками
+    drawVector(P(0, 1.0), (hud.p1 || 0) + (hud.p2 || 0), 0, "#ffd166",
+               `p = p₁ + p₂ = ${((hud.p1 || 0) + (hud.p2 || 0)).toFixed(1)} кг·м/с`,
+               kP, -1);
+    // задняя тележка догоняет переднюю? До удара импульсы постоянны;
+    // удар — внутренние силы: p₁ и p₂ меняются, сумма НЕТ
+    if ((hud.tc || -1) > 0)
+      caption(st.t < hud.tc
+        ? `до удара: внешних сил нет — импульсы постоянны (удар при t = ${hud.tc.toFixed(2)} с)`
+        : `упругий удар: p₁, p₂ перераспределитись — p₁ + p₂ = ${(hud.P || 0).toFixed(1)} = const (внутренние силы)`,
+        1.4);
+    else
+      caption("v₁ ≤ v₂ — не догоняет: внешних сил нет, импульсы постоянны", 1.4);
+  } else if (scene.id === "impulse_force") {
+    const b = st.bodies[0];
+    const tau = hud.tau || 2.5;
+    if (st.t < tau)
+      drawVector(P(b[0] - 0.45, b[1]), hud.F, 0, "#ffd166",
+                 `F = ${hud.F} Н`,
+                 60 * devicePixelRatio / Math.max(hud.F || 1, 1), -1);
+    pArrow(0, "p = mv", "#5aa8e8");
+    caption(st.t < tau
+      ? `p(t) = Ft = ${(hud.F * st.t).toFixed(1)} кг·м/с — линейный рост (наклон = F)`
+      : `после τ: F = 0 → p = const = F·τ = ${(hud.pEnd || 0).toFixed(1)} кг·м/с`,
+      1.55);
+  } else if (scene.id === "elastic_wall") {
+    // стенка: вертикаль со штриховкой (x из меты: hud.xw)
+    const pw = P(hud.xw, 0);
+    ctx.strokeStyle = "#7a8494";
+    ctx.lineWidth = 3 * devicePixelRatio;
+    ctx.beginPath();
+    ctx.moveTo(pw[0], 0); ctx.lineTo(pw[0], h);
+    ctx.stroke();
+    ctx.lineWidth = 1.3 * devicePixelRatio;
+    ctx.strokeStyle = "rgba(122,132,148,0.7)";
+    for (let y = 6; y < h; y += 13 * devicePixelRatio) {
+      ctx.beginPath();
+      ctx.moveTo(pw[0], y);
+      ctx.lineTo(pw[0] - 9 * devicePixelRatio, y + 9 * devicePixelRatio);
+      ctx.stroke();
+    }
+    pArrow(0, st.t < hud.tHit ? "p до" : "p после",
+           st.t < hud.tHit ? "#5aa8e8" : "#ffb347");
+    // импульс, переданный стенке: из точки удара, красный, внутрь стенки
+    drawVector(P(hud.xw, hud.yHit), hud.dp, 0, "#ff7b72",
+               `Δp = 2mv·cosα = ${(hud.dp || 0).toFixed(1)} кг·м/с → стенке`,
+               0.55 * 85 * devicePixelRatio / Math.max(hud.dp || 1, 1e-6), -1);
+    caption(`|p| = mv = ${(hud.pIn || 0).toFixed(1)} кг·м/с = const — меняется только направление`, 2.3);
+  } else if (scene.id === "elastic_collision") {
+    pArrow(0, "p₁", "#5aa8e8");
+    pArrow(1, "p₂", "#ffb347");
+    caption(`Σp = ${hud.P.toFixed(1)} кг·м/с = const (ЗСИ) · E = ${hud.E0.toFixed(1)} Дж = const (ЗСЭ)`, 1.1);
+  } else if (scene.id === "inelastic_collision") {
+    if (st.t < hud.tc) {
+      pArrow(0, "p₁", "#5aa8e8");
+      pArrow(1, "p₂", "#ffb347");
+    } else {
+      const b1 = st.bodies[0], b2 = st.bodies[1];
+      // полудлины вагонов — из радиусов тел (∝ √m: тяжёлый крупнее;
+      // хардкод 0.24 ломался при неравных массах ползунками)
+      const rw1 = scene.bodies[0].radius, rw2 = scene.bodies[1].radius;
+      // общая стрелка пары: p = (m₁+m₂)·u — массы СУММИРУЮТСЯ
+      // (pArrow взял бы массу одного вагона: показывал m₁u, не (m₁+m₂)u);
+      // старт — над САМОЙ ВЫСОКОЙ крышей: при m₂ = 8 кг вагон 2 выше и
+      // стрелка над крышей вагона 1 резала его (VLM-ревью)
+      const roofTop = Math.max(b1[1] + rw1 / 2, b2[1] + rw2 / 2);
+      drawVector(P(b1[0], roofTop + 0.10),
+                 (hud.m1 + hud.m2) * b1[2], 0, "#7ce38b",
+                 `p = (m₁+m₂)u = ${((hud.m1 + hud.m2) * b1[2]).toFixed(1)} кг·м/с`,
+                 kP, -1);
+      // автосцепка: звено между вагонами
+      const a = P(b1[0] + rw1, b1[1]), c = P(b2[0] - rw2, b2[1]);
+      ctx.fillStyle = "#52607a";
+      ctx.fillRect(a[0], a[1] - 3 * devicePixelRatio,
+                   Math.max(2, c[0] - a[0]), 6 * devicePixelRatio);
+    }
+    caption(`Σp = ${hud.P.toFixed(1)} = const (ЗСИ) · E: ${hud.E0.toFixed(1)} → ${hud.E1.toFixed(1)} Дж (−${hud.dE.toFixed(1)} Дж — деформация)`, 1.3);
+  } else if (scene.id === "momentum_projection") {
+    if (st.t < hud.tc) {
+      pArrow(0, "p_x тележки", "#5aa8e8");
+      pArrow(1, "p_y камня", "#ffb347");
+    } else {
+      pArrow(0, "p = (M+m)u", "#7ce38b");
+    }
+    // ось x — вдоль стола (на ней сохраняется проекция импульса)
+    const a = P(-2.5, -0.45), b = P(-1.45, -0.45);
+    ctx.strokeStyle = "#8b96b3";
+    ctx.lineWidth = 1.6 * devicePixelRatio;
+    ctx.beginPath();
+    ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(b[0], b[1]);
+    ctx.lineTo(b[0] - 8 * devicePixelRatio, b[1] - 4 * devicePixelRatio);
+    ctx.moveTo(b[0], b[1]);
+    ctx.lineTo(b[0] - 8 * devicePixelRatio, b[1] + 4 * devicePixelRatio);
+    ctx.stroke();
+    placeLabel("ось x", "#8b96b3", (a[0] + b[0]) / 2,
+               a[1] + 12 * devicePixelRatio, 0, 1, 10);
+    caption(`F_x = 0 ⇒ p_x = const: Mv = (M+m)u = ${hud.px.toFixed(1)} кг·м/с (вертикаль НЕ сохраняется: mg, N)`, -0.78);
+  } else if (scene.id === "momentum_vector") {
+    if (st.t < hud.tb) {
+      // до разрыва летит ОДНО тело — снаряд (жёлтая стрелка импульса)
+      const b0 = st.bodies[0];
+      drawVector(P(b0[0], b0[1] + 0.26), (hud.M || 4) * b0[2], 0, "#ffd166",
+                 `p = Mv = ${hud.P.toFixed(1)} кг·м/с`, kP, -1);
+      caption("снаряд летит один: p = const (внешних сил нет)", 2.0);
+    } else {
+      // стрелки импульсов осколков НЕ дублируем: они равны рёбрам p₁/p₂/p₃
+      // построения из точки разрыва (дубликаты слипались подписями)
+      // заголовки подняты (2.4/2.9 → 3.0/3.5): стрелка суммы НАД розой
+      // (dy −78) ложилась на первую строку — 3px зазора (VLM-ревью)
+      caption("разрыв: внутренние силы — Σp не изменился", 3.0);
+      caption("роза векторов из точки взрыва: p = p₁ + p₂ + p₃", 3.5);
+    }
+    // в точке разрыва: РОЗА ВЕКТОРОВ — импульсы осколков p₁/p₂/p₃
+    // расходятся ИЗ ТОЧКИ ВЗРЫВА, как и сами осколки (по запросу
+    // пользователя: цепочку «голова к хвосту» сменила роза). Светлая
+    // жирная стрелка НИЖЕ — их сумма p = импульс снаряда ДО разрыва
+    if (st.t >= hud.tb) {
+      const o = P(hud.xb, hud.yb);
+      // масштаб розы: крупней лепесток = 62px (76 раскладывал розу
+      // вниз до текстового блока заметок — оверлей поверх низа канвы)
+      const kC = 62 * devicePixelRatio /
+                 Math.max(hud.p1 || 0, hud.p2 || 0, hud.p3 || 0, 1e-6);
+      const p1 = [hud.p1x || 0, hud.p1y || 0];
+      const p2 = [hud.p2x || 0, hud.p2y || 0];
+      const p3 = [hud.p3x || 0, hud.p3y || 0];
+      drawVector(o, p1[0], p1[1], "#5aa8e8", "", kC, -1);
+      drawVector(o, p2[0], p2[1], "#ffb347", "", kC, 1);
+      drawVector(o, p3[0], p3[1], "#7ce38b", "", kC, -1);
+      // точка взрыва — светлый кружок с кольцом ПОВЕРХ лепестков
+      // (маленький без кольца терялся среди хвостов стрелок)
+      ctx.fillStyle = "rgba(232,238,246,0.98)";
+      ctx.beginPath();
+      ctx.arc(o[0], o[1], 4.6 * devicePixelRatio, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = "rgba(120,132,158,0.9)";
+      ctx.lineWidth = 1.4 * devicePixelRatio;
+      ctx.beginPath();
+      ctx.arc(o[0], o[1], 6.4 * devicePixelRatio, 0, Math.PI * 2);
+      ctx.stroke();
+      // концы лепестков — для подписей ЗА НАКОНЕЧНИКАМИ
+      // (у середин рёбер подписи слипались с соседями)
+      const t1 = [o[0] + p1[0] * kC, o[1] - p1[1] * kC];
+      const t2 = [o[0] + p2[0] * kC, o[1] - p2[1] * kC];
+      const t3 = [o[0] + p3[0] * kC, o[1] - p3[1] * kC];
+      // сумма розы — СПЛОШНАЯ жирная светлая СТРЕЛКА НАД розой: внизу
+      // блок заметок (#notes — оверлей поверх низа канвы) при длинном
+      // тексте налезал на стрелку; в небе над розой всегда свободно
+      // (p горизонтален — по одной линии с p₃ слипался бы)
+      const dy = -78 * devicePixelRatio;
+      const pE = [o[0] + (hud.P || 0) * kC, o[1] + dy];
+      ctx.strokeStyle = "rgba(232,238,246,0.98)";
+      ctx.lineWidth = 2.6 * devicePixelRatio;
+      ctx.beginPath();
+      ctx.moveTo(o[0], o[1] + dy); ctx.lineTo(pE[0], pE[1]); ctx.stroke();
+      ctx.fillStyle = "rgba(232,238,246,0.98)";
+      ctx.beginPath();
+      ctx.moveTo(pE[0], pE[1]);
+      ctx.lineTo(pE[0] - 9 * devicePixelRatio,
+                 pE[1] - 4.5 * devicePixelRatio);
+      ctx.lineTo(pE[0] - 9 * devicePixelRatio,
+                 pE[1] + 4.5 * devicePixelRatio);
+      ctx.closePath();
+      ctx.fill();
+      // подписи: лепестки — за наконечниками, сумма — у стрелки сверху
+      placeLabel(`p₁ = ${(hud.p1 || 0).toFixed(1)}`, "#5aa8e8",
+                 t1[0] + 10 * devicePixelRatio, t1[1] - 8 * devicePixelRatio,
+                 0, 1, 11);
+      placeLabel(`p₂ = ${(hud.p2 || 0).toFixed(1)}`, "#ffb347",
+                 t2[0] + 10 * devicePixelRatio, t2[1] + 2 * devicePixelRatio,
+                 0, 1, 11);
+      placeLabel(`p₃ = ${(hud.p3 || 0).toFixed(1)}`, "#7ce38b",
+                 t3[0] + 10 * devicePixelRatio, t3[1] + 12 * devicePixelRatio,
+                 0, 1, 11);
+      // подпись суммы — короткая, ЗА НАКОНЕЧНИКОМ стрелки (длинная
+      // формула у середины наезжала на текст описания — VLM-ревью;
+      // сама формула p = p₁+p₂+p₃ — в заголовке сверху)
+      placeLabel(`p = ${(hud.P || 0).toFixed(1)} кг·м/с`, "#d8e0ec",
+                 pE[0] + 10 * devicePixelRatio, o[1] + dy + 4 * devicePixelRatio,
+                 0, 1, 11);
+    }
+  }
+}
+
+// Панель графиков «Импульс»: импульсы тел (t) — ЗСИ виден как плоская
+// Σp; у сцепки Eк(t) ступенькой вниз (потери на деформацию). Рамка,
+// деления и легенда — по образцу панели моментов (drawMomentsPanel).
+function drawMomentumPanel(scene, w, h) {
+  const n = scene.frames.length;
+  if (n < 2) return;
+  const mOf = i => (scene.bodies[i] && scene.bodies[i].mass) || 0;
+  const fr = scene.frames;
+  const px = (k, i) => mOf(i) * fr[k][1][i][2];
+  const py = (k, i) => mOf(i) * fr[k][1][i][3];
+  const absP = (k, i) => mOf(i) * Math.hypot(fr[k][1][i][2], fr[k][1][i][3]);
+  const hud = (scene.hydro && scene.hydro.hud) || scene.hud || {};
+  let series = [], units = "p, кг·м/с";
+  if (scene.id === "momentum_basics" || scene.id === "elastic_collision") {
+    series = [
+      { arr: fr.map((f, k) => px(k, 0)), color: "#5aa8e8", lbl: "p₁" },
+      { arr: fr.map((f, k) => px(k, 1)), color: "#ffb347", lbl: "p₂" },
+      { arr: fr.map((f, k) => px(k, 0) + px(k, 1)), color: "#ffd166",
+        lbl: "Σp", dash: true },
+    ];
+  } else if (scene.id === "impulse_force") {
+    series = [
+      { arr: fr.map((f, k) => px(k, 0)), color: "#5aa8e8", lbl: "p = mv" },
+      { arr: fr.map((f, k) => (hud.F || 0) * Math.min(f[0], hud.tau || 2.5)),
+        color: "#ffd166", lbl: "Ft", dash: true },
+    ];
+  } else if (scene.id === "elastic_wall") {
+    series = [
+      { arr: fr.map((f, k) => px(k, 0)), color: "#5aa8e8", lbl: "p_x" },
+      { arr: fr.map((f, k) => absP(k, 0)), color: "#7ce38b", lbl: "|p|",
+        dash: true },
+    ];
+  } else if (scene.id === "inelastic_collision") {
+    const eArr = fr.map((f, k) => f[1].reduce(
+      (e, b, i) => e + 0.5 * mOf(i) * (b[2] * b[2] + b[3] * b[3]), 0));
+    series = [
+      { arr: fr.map((f, k) => px(k, 0)), color: "#5aa8e8", lbl: "p₁" },
+      { arr: fr.map((f, k) => px(k, 1)), color: "#ffb347", lbl: "p₂" },
+      { arr: fr.map((f, k) => px(k, 0) + px(k, 1)), color: "#ffd166",
+        lbl: "Σp", dash: true },
+      { arr: eArr, color: "#ff7b72", lbl: "Eк" },
+    ];
+    units = "p, кг·м/с · E, Дж";
+  } else if (scene.id === "momentum_projection") {
+    series = [
+      { arr: fr.map((f, k) => px(k, 0) + px(k, 1)), color: "#ffd166",
+        lbl: "Σp_x" },
+      { arr: fr.map((f, k) => py(k, 1)), color: "#ffb347", lbl: "p_y камня",
+        dash: true },
+    ];
+  } else if (scene.id === "momentum_vector") {
+    // снаряд (тело 0) — до разрыва; после — осколки 1-3 (до bornAt
+    // осколки «стоят»: их p = 0; снаряд после diesAt заморожен: p = 0)
+    series = [
+      { arr: fr.map((f, k) => absP(k, 0)), color: "#ffd166", lbl: "Mv",
+        dash: true },
+      { arr: fr.map((f, k) => absP(k, 1)), color: "#5aa8e8", lbl: "|p₁|" },
+      { arr: fr.map((f, k) => absP(k, 2)), color: "#ffb347", lbl: "|p₂|" },
+      { arr: fr.map((f, k) => absP(k, 3)), color: "#7ce38b", lbl: "|p₃|" },
+    ];
+  } else return;
+
+  const mL = 40 * devicePixelRatio, mB = 16 * devicePixelRatio,
+        mT = 6 * devicePixelRatio, mR = 8 * devicePixelRatio;
+  const pw = w - mL - mR, ph = h - mT - mB;
+  const X = k => mL + k / (n - 1) * pw;
+  let lo = Infinity, hi = -Infinity;
+  for (const s of series)
+    for (const v of s.arr) { if (v < lo) lo = v; if (v > hi) hi = v; }
+  if (!isFinite(lo)) return;
+  if (hi - lo < 1e-9) { lo -= 0.5; hi += 0.5; }
+  const pad = (hi - lo) * 0.12; lo -= pad; hi += pad;
+  const Y = v => mT + ph - (v - lo) / (hi - lo) * ph;
+  // нулевая ось (импульсы меняют знак)
+  if (lo < 0 && hi > 0) {
+    ectx.strokeStyle = "rgba(139,150,179,0.6)";
+    ectx.lineWidth = 1 * devicePixelRatio;
+    ectx.beginPath();
+    ectx.moveTo(mL, Y(0)); ectx.lineTo(w - mR, Y(0)); ectx.stroke();
+  }
+  for (const s of series) {
+    ectx.strokeStyle = s.color;
+    ectx.lineWidth = 1.6 * devicePixelRatio;
+    if (s.dash) ectx.setLineDash([5, 4]);
+    ectx.beginPath();
+    s.arr.forEach((v, k) => {
+      const x = X(k), y = Y(v);
+      k ? ectx.lineTo(x, y) : ectx.moveTo(x, y);
+    });
+    ectx.stroke();
+    ectx.setLineDash([]);
+  }
+  // деления слева — «красивые» 1-2-5
+  const raw = (hi - lo) / 4, pow = Math.pow(10, Math.floor(Math.log10(raw)));
+  let step = pow * 10;
+  for (const m of [1, 2, 5, 10]) if (pow * m >= raw) { step = pow * m; break; }
+  ectx.font = `${10 * devicePixelRatio}px system-ui`;
+  ectx.fillStyle = "rgba(139,150,179,0.9)";
+  ectx.textAlign = "right"; ectx.textBaseline = "middle";
+  for (let v = Math.ceil(lo / step) * step; v <= hi + step * 1e-6; v += step) {
+    const y = Y(v);
+    if (y < mT || y > mT + ph) continue;
+    ectx.fillText(Math.abs(v) >= 100 ? v.toFixed(0) : +v.toFixed(2) + "",
+                  mL - 4 * devicePixelRatio, y);
+  }
+  // рамка + ось времени
+  ectx.strokeStyle = "rgba(139,150,179,0.45)";
+  ectx.lineWidth = 1;
+  ectx.strokeRect(mL, mT, pw, ph);
+  const tEnd = fr[n - 1][0];
+  ectx.textAlign = "center"; ectx.textBaseline = "top";
+  const rawT = tEnd / 4, powT = Math.pow(10, Math.floor(Math.log10(rawT || 1)));
+  let stepT = powT * 10;
+  for (const m of [1, 2, 5, 10]) if (powT * m >= rawT) { stepT = powT * m; break; }
+  for (let tv = 0; tv <= tEnd + stepT * 1e-6; tv += stepT) {
+    const x = mL + tv / tEnd * pw;
+    if (x > w - mR) continue;
+    ectx.fillText(+tv.toFixed(2) + "", x, mT + ph + 4 * devicePixelRatio);
+  }
+  // легенда + единицы + маркер текущего кадра
+  ectx.textAlign = "left"; ectx.textBaseline = "alphabetic";
+  ectx.font = `600 ${10.5 * devicePixelRatio}px system-ui`;
+  let lx = mL + 8 * devicePixelRatio;
+  for (const s of series) {
+    ectx.strokeStyle = s.color;
+    ectx.lineWidth = 2.4 * devicePixelRatio;
+    ectx.beginPath();
+    ectx.moveTo(lx, mT + 8 * devicePixelRatio);
+    ectx.lineTo(lx + 12 * devicePixelRatio, mT + 8 * devicePixelRatio);
+    ectx.stroke();
+    ectx.fillStyle = s.color;
+    ectx.fillText(s.lbl, lx + 15 * devicePixelRatio,
+                 mT + 11.5 * devicePixelRatio);
+    lx += (15 + 14 + s.lbl.length * 6.4) * devicePixelRatio;
+  }
+  ectx.fillStyle = "rgba(139,150,179,0.9)";
+  ectx.textAlign = "right";
+  ectx.font = `${10.5 * devicePixelRatio}px system-ui`;
+  ectx.fillText(units, w - 4 * devicePixelRatio, mT + 8 * devicePixelRatio);
+  ectx.fillText("t, с", w - 4 * devicePixelRatio, h - 2 * devicePixelRatio);
+  const kx = X(Math.round(state.frame));
+  ectx.strokeStyle = "rgba(91,140,255,0.9)";
+  ectx.lineWidth = 1;
+  ectx.beginPath();
+  ectx.moveTo(kx, mT); ectx.lineTo(kx, mT + ph);
+  ectx.stroke();
+  // текущие значения — секундомер урока
+  const kk = Math.min(n - 1, Math.round(state.frame));
+  $("einfo").innerHTML = series.map(s =>
+    `<span style="color:${s.color}">— ${s.lbl}(t)</span><br>` +
+    `${s.lbl} = ${Math.abs(s.arr[kk]) >= 100 ? s.arr[kk].toFixed(0)
+      : s.arr[kk].toFixed(2)}`
+  ).join("<br>") + `<br>t = ${fr[kk][0].toFixed(2)} с`;
+}
+
 // Заголовок панели графиков — ЧТО именно рисует drawEnergy для этой
 // сцены (моменты, p(h), работы, силы, доли, v и координата): раньше
 // везде висело «Скорость и координата», даже у графиков p(h) и M₁/M₂.
@@ -3208,6 +3588,9 @@ function graphTitle(scene) {
     return "Моменты сил";
   if (scene.id === "moment" || scene.id === "com_plate")
     return "Угол и угловая скорость";
+  if (scene.section === "momentum")
+    return ["inelastic_collision", "elastic_collision", "impulse_force"]
+           .includes(scene.id) ? "Импульс и энергия" : "Импульсы тел";
   if (scene.section === "hydro") {
     return {
       snow_shoes:      "Глубина в снегу",
@@ -3255,6 +3638,10 @@ function drawEnergy() {
     return;
   }
   // Гидростатика: p(h), уровни, работы пресса, F_A/T, доли погружения
+  if (scene.section === "momentum") {
+    drawMomentumPanel(scene, w, h);
+    return;
+  }
   if (scene.section === "hydro") {
     drawHydroPanel(scene, w, h);
     return;
@@ -3519,6 +3906,17 @@ for (const id of Object.keys(state.scenes)) {
     sc.fScale = fmax;
     if (sc.section === "hydro") sc.forceNoSign = true;
   }
+
+    // Импульс: масштаб стрелок p⃗ — по максимуму |m·v| по прогону
+    if (sc.section === "momentum") {
+      let pmax = 1e-6;
+      for (const fr of sc.frames)
+        fr[1].forEach((b, i) => {
+          const m = (sc.bodies[i] && sc.bodies[i].mass) || 0;
+          pmax = Math.max(pmax, m * Math.hypot(b[2], b[3]));
+        });
+      sc.pScale = pmax;
+    }
   if (sc.overlay === "circle") {
     // точный центр из движка (makeScene), фолбэк — среднее по кадрам
     let cx, cy;
@@ -3767,6 +4165,7 @@ window.addEventListener("keydown", e => {
   }
   const SEC_TITLES = { kinematics: "Кинематика", dynamics: "Динамика",
                        statics: "Статика", hydro: "Гидростатика",
+                       momentum: "Импульс",
                        mechanics: "Механика" };
   const secs = $("sections");
   for (const sec of order) {

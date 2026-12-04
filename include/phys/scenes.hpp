@@ -42,6 +42,11 @@ struct BodyMeta {
     // Буква «O» у оси вращения тела (ось рычага, шкив, штырь, подвес,
     // полюс Паппа) — как на чертеже в конспекте.
     bool axisO = false;
+    // «Рождение/смерть» (разрыв снаряда): тело рисуется при
+    // bornAt ≤ t < diesAt; 0 — ограничения нет. Позиция скрытого тела
+    // остаётся в кадрах (заморожена в точке разрыва) — рамка вида и
+    // графики p(t) не ломаются, след рисуется только видимым кадрам.
+    double bornAt = 0.0, diesAt = 0.0;
 };
 
 // Стрелка силы у тела (динамика): подпись и цвет фиксированы на всю сцену,
@@ -747,6 +752,71 @@ struct BalParams {
     double duration = 0.0;       // с; 0 = до земли (максимум 30 с)
 };
 
+// == Раздел «Импульс» (подготовка к ЦТ) ==
+
+// Импульс тела p = mv: две тележки без внешних сил — импульсы постоянны
+// (равные при m₁v₁ = m₂v₂), общий импульс системы — векторная сумма.
+struct MomentumBasicsParams {
+    double m1 = 2.0, v1 = 1.0;    // тележка 1: кг, м/с (v равные — p ∝ m)
+    double m2 = 4.0, v2 = 1.0;    // тележка 2
+    double duration = 0.0;        // с; 0 = 6
+};
+
+// Импульс силы: FΔt = Δp — постоянная сила F действует τ секунд,
+// p(t) = Ft растёт линейно, после — свободный ход (p = const).
+struct ImpulseForceParams {
+    double m = 2.0;              // тележка, кг
+    double F = 2.0;              // постоянная сила, Н
+    double tau = 2.5;             // время действия силы, с
+    double duration = 0.0;        // с; 0 = 6
+};
+
+// Абсолютно упругий удар о закреплённую стенку: |p| сохраняется,
+// угол падения = угол отражения, стенке передан Δp = 2mv·cosα.
+struct ElasticWallParams {
+    double m = 0.5;              // шар, кг
+    double v = 4.0;              // скорость, м/с
+    double alphaDeg = 25.0;      // угол к НОРМАЛИ стенки, °
+    double duration = 0.0;        // с; 0 = 3.4
+};
+
+// Центральное абсолютно упругое столкновение двух шаров: ЗСИ + ЗСЭ,
+// при m₁ = m₂ шары обмениваются скоростями (бильярд).
+struct ElasticCollisionParams {
+    double m1 = 2.0, v1 = 2.0;    // шар 1 (догоняет)
+    double m2 = 2.0, v2 = 0.0;    // шар 2
+    double duration = 0.0;        // с; 0 = 2.6
+};
+
+// Абсолютно неупругий удар (автосцепка): тела соединяются и движутся
+// вместе, импульс сохраняется, Eк теряется на деформацию.
+struct InelasticCollisionParams {
+    double m1 = 2.0, v1 = 3.0;    // вагон 1 (догоняет)
+    double m2 = 1.0, v2 = 0.0;    // вагон 2
+    double duration = 0.0;        // с; 0 = 2.6
+};
+
+// Сохранение ПРОЕКЦИИ импульса: камень падает на движущуюся тележку —
+// вертикальные силы (mg, N) не меняют p_x: Mv = (M+m)u.
+struct MomentumProjectionParams {
+    double M = 3.0;               // тележка, кг
+    double m = 0.5;              // камень, кг
+    double v = 2.0;              // скорость тележки, м/с
+    double duration = 0.0;        // с; 0 = 3
+};
+
+// Векторный метод ЗСИ: снаряд (одно тело) летит и в t_b РАЗРЫВАЕТСЯ на
+// три осколка: два лёгких — вверх/вниз под θ, тяжёлый — вперёд;
+// p = p₁ + p₂ + p₃ — многоугольник импульсов (снаряд скрыт diesAt,
+// осколки рождены bornAt — до разрыва они «сидят» в точке разрыва).
+struct MomentumVectorParams {
+    double v = 2.0;               // скорость снаряда, м/с
+    double m1 = 1.0, m2 = 1.0;    // лёгкие осколки (вверх/вниз), кг
+    double m3 = 2.0;               // тяжёлый осколок (вперёд), кг
+    double thetaDeg = 35.0;        // разлёт лёгких от горизонтали, °
+    double duration = 0.0;         // с; 0 = 2.3
+};
+
 // Значения из формы (карта может быть неполной или пустой) → параметры
 // сцены. Числа клампятся по диапазонам meta.fields соответствующей сборки,
 // поэтому сборка с дефолтами — единственный источник диапазонов.
@@ -773,6 +843,20 @@ VertCircleParams makeVertCircleParams(const std::map<std::string, double>& in);
 StarsParams makeStarsParams(const std::map<std::string, double>& in);
 OscParams makeOscParams(const std::map<std::string, double>& in);
 BalParams makeBalParams(const std::map<std::string, double>& in);
+MomentumBasicsParams makeMomentumBasicsParams(
+    const std::map<std::string, double>& in);
+ImpulseForceParams makeImpulseForceParams(
+    const std::map<std::string, double>& in);
+ElasticWallParams makeElasticWallParams(
+    const std::map<std::string, double>& in);
+ElasticCollisionParams makeElasticCollisionParams(
+    const std::map<std::string, double>& in);
+InelasticCollisionParams makeInelasticCollisionParams(
+    const std::map<std::string, double>& in);
+MomentumProjectionParams makeMomentumProjectionParams(
+    const std::map<std::string, double>& in);
+MomentumVectorParams makeMomentumVectorParams(
+    const std::map<std::string, double>& in);
 EquilibriumParams makeEquilibriumParams(const std::map<std::string, double>& in);
 ForceBalanceParams makeForceBalanceParams(const std::map<std::string, double>& in);
 MomentParams makeMomentParams(const std::map<std::string, double>& in);
@@ -822,6 +906,15 @@ SceneMeta buildVertCircle(World& w, const VertCircleParams& p = {});
 SceneMeta buildBinaryStars(World& w, const StarsParams& p = {});
 SceneMeta buildOscillator(World& w, const OscParams& p = {});
 SceneMeta buildBallistics(World& w, const BalParams& p = {});
+SceneMeta buildMomentumBasics(World& w, const MomentumBasicsParams& p = {});
+SceneMeta buildImpulseForce(World& w, const ImpulseForceParams& p = {});
+SceneMeta buildElasticWall(World& w, const ElasticWallParams& p = {});
+SceneMeta buildElasticCollision(World& w, const ElasticCollisionParams& p = {});
+SceneMeta buildInelasticCollision(
+    World& w, const InelasticCollisionParams& p = {});
+SceneMeta buildMomentumProjection(
+    World& w, const MomentumProjectionParams& p = {});
+SceneMeta buildMomentumVector(World& w, const MomentumVectorParams& p = {});
 SceneMeta buildEquilibrium(World& w, const EquilibriumParams& p = {});
 SceneMeta buildForceBalance(World& w, const ForceBalanceParams& p = {});
 SceneMeta buildMoment(World& w, const MomentParams& p = {});
@@ -878,6 +971,10 @@ inline std::vector<std::string> sceneIds() {
         // Гидростатика
         "hydro_pressure", "vessels", "press", "archimedes",
         "float_block", "float_liquids", "float_conditions",
+        // Импульс
+        "momentum_basics", "impulse_force", "elastic_wall",
+        "elastic_collision", "inelastic_collision", "momentum_projection",
+        "momentum_vector",
         // Механика
         "stars", "oscillator", "ballistics",
     };
