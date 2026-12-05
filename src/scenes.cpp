@@ -1375,6 +1375,24 @@ bool buildScene(const std::string& id, const std::map<std::string, double>& para
     } else if (id == "momentum_vector") {
         meta = buildMomentumVector(
             world, makeMomentumVectorParams(params));
+    } else if (id == "work_force") {
+        meta = buildWorkForce(world, makeWorkForceParams(params));
+    } else if (id == "work_area") {
+        meta = buildWorkArea(world, makeWorkAreaParams(params));
+    } else if (id == "power_motion") {
+        meta = buildPowerMotion(world, makePowerMotionParams(params));
+    } else if (id == "kinetic_stop") {
+        meta = buildKineticStop(world, makeKineticStopParams(params));
+    } else if (id == "potential_gravity") {
+        meta = buildPotentialGravity(
+            world, makePotentialGravityParams(params));
+    } else if (id == "energy_hill") {
+        meta = buildEnergyHill(world, makeEnergyHillParams(params));
+    } else if (id == "spring_gun") {
+        meta = buildSpringGun(world, makeSpringGunParams(params));
+    } else if (id == "efficiency_incline") {
+        meta = buildEfficiencyIncline(
+            world, makeEfficiencyInclineParams(params));
     } else {
         return false;
     }

@@ -1568,3 +1568,204 @@ TEST_CASE("Векторный метод: разрыв снаряда на ТР�
     for (int i = 1; i <= 3; ++i)
         CHECK(meta.bodies[i].bornAt == doctest::Approx(1.1).epsilon(1e-9));
 }
+
+// == Работа и энергия: физика сцен (работа силы и её знак, площадь под
+// F(x), мощность, теорема о кин. энергии, ЗСЭ, пружинная пушка, КПД) ==
+
+TEST_CASE("Работа силы: A = FS·cosα, равномерно — сумма работ = 0") {
+    using namespace phys;
+    scenes::WorkForceParams p;      // m=10, μ=0.3, α=30°, v=1
+    World w;
+    auto meta = scenes::buildWorkForce(w, p);
+    const double al = p.alphaDeg * std::numbers::pi / 180.0;
+    // равномерность: F·cosα = μN, N = mg − F·sinα
+    const double F = 0.3 * p.m * 9.81 / (std::cos(al) + 0.3 * std::sin(al));
+    CHECK(F == doctest::Approx(28.97).epsilon(1e-3));
+    const double N = p.m * 9.81 - F * std::sin(al);
+    CHECK(F * std::cos(al) == doctest::Approx(0.3 * N).epsilon(1e-9));
+    runStepHook(meta, w, meta.duration);
+    // движение равномерное — скорость не изменилась
+    CHECK(w.bodies()[0].vel.x == doctest::Approx(p.v).epsilon(1e-9));
+    // путь = S = 6 м (длительность = S/v): A_тяги = FS·cosα, A_тр = −μNS
+    const double S = p.v * meta.duration;
+    CHECK(S == doctest::Approx(6.0).epsilon(1e-9));
+    const double AF = F * S * std::cos(al);
+    CHECK(AF == doctest::Approx(150.5).epsilon(1e-3));
+    // сумма работ = ΔEk = 0 (равномерно!): A_тяги + A_трения = 0
+    CHECK(AF - 0.3 * N * S == doctest::Approx(0.0).epsilon(1e-9));
+}
+
+TEST_CASE("Работа переменной силы: A = kx₀²/2 — площадь под F(x)") {
+    using namespace phys;
+    scenes::WorkAreaParams p;       // k=150, x₀=0.4
+    World w;
+    auto meta = scenes::buildWorkArea(w, p);
+    // середина тяги: Δl = x₀/2 → A = k(x₀/2)²/2 = kx₀²/8
+    World wh; auto mh = scenes::buildWorkArea(wh, p);
+    runStepHook(mh, wh, p.duration / 2.0);
+    const double dl = wh.bodies()[1].pos.x - (-1.0);
+    CHECK(dl == doctest::Approx(p.x0 / 2.0).epsilon(1e-9));
+    CHECK(p.k * dl * dl / 2.0 == doctest::Approx(p.k * p.x0 * p.x0 / 8.0)
+                                              .epsilon(1e-9));
+    // полная тяга: растяжение x₀, работа = площадь треугольника kx₀²/2
+    runStepHook(meta, w, meta.duration);
+    const double dlEnd = w.bodies()[1].pos.x - (-1.0);
+    CHECK(dlEnd == doctest::Approx(p.x0).epsilon(1e-9));
+    CHECK(p.k * dlEnd * dlEnd / 2.0 == doctest::Approx(12.0).epsilon(1e-9));
+    // F = kx: работа НЕ равна F·S (сила менялась): F·S = 2·A
+    CHECK(p.k * p.x0 * p.x0 == doctest::Approx(2.0 * 12.0).epsilon(1e-9));
+}
+
+TEST_CASE("Мощность: P = Fv растёт линейно, A = ∫Pdt = Ek") {
+    using namespace phys;
+    scenes::PowerMotionParams p;   // m=2, F=2 → a=1
+    World w;
+    auto meta = scenes::buildPowerMotion(w, p);
+    const double a = p.F / p.m;
+    // в середине: v = at, P = Fv = Fat, A = Fx = Fat²/2
+    World wh; auto mh = scenes::buildPowerMotion(wh, p);
+    const double tMid = p.duration / 2.0;
+    runStepHook(mh, wh, tMid);
+    CHECK(wh.bodies()[0].vel.x ==
+          doctest::Approx(a * tMid).epsilon(1e-9));
+    CHECK(p.F * wh.bodies()[0].vel.x ==            // P(t) = Fat
+          doctest::Approx(p.F * a * tMid).epsilon(1e-9));
+    const double xMid = wh.bodies()[0].pos.x + 4.5;
+    CHECK(p.F * xMid == doctest::Approx(a * a * tMid * tMid / 2.0 * p.F /
+                                        a).epsilon(1e-9));
+    // в конце: A = Fx = Ek = mv²/2 (теорема о кин. энергии)
+    runStepHook(meta, w, meta.duration);
+    const Body& b = w.bodies()[0];
+    CHECK(p.F * (b.pos.x + 4.5) ==
+          doctest::Approx(0.5 * p.m * b.vel.x * b.vel.x).epsilon(1e-9));
+}
+
+TEST_CASE("Теорема о кин. энергии: A_тр = ΔEk, Ek + Q = Ek₀") {
+    using namespace phys;
+    scenes::KineticStopParams p;   // m=2, v₀=4, μ=0.4
+    World w;
+    auto meta = scenes::buildKineticStop(w, p);
+    const double a = p.mu * 9.81;
+    runStepHook(meta, w, meta.duration);
+    // остановилась: v = 0, тормозной путь S = v₀²/(2μg) = 2.04 м
+    CHECK(w.bodies()[0].vel.x == doctest::Approx(0.0).epsilon(1e-12));
+    const double S = w.bodies()[0].pos.x;   // торможение началось у x = 0
+    CHECK(S == doctest::Approx(p.v0 * p.v0 / (2 * a)).epsilon(1e-9));
+    // теорема: |A_тр| = μmgS = Ek₀
+    CHECK(p.mu * p.m * 9.81 * S ==
+          doctest::Approx(0.5 * p.m * p.v0 * p.v0).epsilon(1e-9));
+    // тепло = Ek₀: механическая энергия не исчезла — перешла в Q
+    CHECK(p.mu * p.m * 9.81 * S ==
+          doctest::Approx(16.0).epsilon(1e-9));
+}
+
+TEST_CASE("Потенциальная энергия: ЗСЭ броска, h_max = v₀²/(2g)") {
+    using namespace phys;
+    scenes::PotentialGravityParams p;   // m=0.5, v₀=6, g=9.81
+    World w;
+    auto meta = scenes::buildPotentialGravity(w, p);
+    // верхняя точка: v = 0, h = v₀²/(2g)
+    World wt; auto mt = scenes::buildPotentialGravity(wt, p);
+    runStepHook(mt, wt, p.v0 / p.g);      // вершина ± шаг сетки 1/240
+    CHECK(std::abs(wt.bodies()[0].vel.y) < 9.81 / 240.0 + 1e-12);
+    CHECK(std::abs(wt.bodies()[0].pos.y - 0.12 -
+                  p.v0 * p.v0 / (2 * p.g)) < 9.81 / 240.0 / 240.0 + 1e-12);
+    // ЗСЭ в любой момент полёта: Ek + Ep = mv₀²/2
+    for (double t : {0.1, 0.2, 0.35, 0.5}) {
+        World we; auto me = scenes::buildPotentialGravity(we, p);
+        runStepHook(me, we, t);
+        const Body& b = we.bodies()[0];
+        const double E = 0.5 * p.m * b.vel.len2() + p.m * p.g * (b.pos.y -
+                                                                 0.12);
+        CHECK(E == doctest::Approx(0.5 * p.m * p.v0 * p.v0)
+                                                .epsilon(1e-9));
+    }
+    // после приземления: лежит, Ek = 0 (неупругий удар)
+    runStepHook(meta, w, meta.duration);
+    CHECK(w.bodies()[0].vel.len() == doctest::Approx(0.0).epsilon(1e-12));
+    CHECK(w.bodies()[0].pos.y == doctest::Approx(0.12).epsilon(1e-9));
+}
+
+TEST_CASE("ЗСЭ горка: v внизу = √(2gh) при ЛЮБОЙ крутизне склона") {
+    using namespace phys;
+    for (double aDeg : {30.0, 50.0}) {  // одна высота — разные склоны
+        scenes::EnergyHillParams p;     // m=0.5, h=1.2
+        p.alphaDeg = aDeg;
+        World w;
+        auto meta = scenes::buildEnergyHill(w, p);
+        const double al = aDeg * std::numbers::pi / 180.0;
+        const double L = p.h / std::sin(al);
+        const double t1 = std::sqrt(2.0 * L / (9.81 * std::sin(al)));
+        // у подножия: v = √(2gh) — не зависит от угла!
+        World wb; auto mb = scenes::buildEnergyHill(wb, p);
+        runStepHook(mb, wb, t1 / 2.0);      // середина склона
+        const Body& b = wb.bodies()[0];
+        // ЗСЭ на склоне: Ek + mgy = mgh (в любой момент скатывания)
+        const double E = 0.5 * p.m * b.vel.len2() + p.m * 9.81 * b.pos.y;
+        CHECK(E == doctest::Approx(p.m * 9.81 * (p.h + 0.12))
+                                                .epsilon(1e-6));
+        // после склона: едет равномерно с той же скоростью
+        runStepHook(meta, w, meta.duration);
+        CHECK(w.bodies()[0].vel.len() ==
+              doctest::Approx(std::sqrt(2 * 9.81 * p.h)).epsilon(1e-6));
+    }
+}
+
+TEST_CASE("Пружинная пушка: kx₀²/2 = Ek + mgΔh = const в полёте") {
+    using namespace phys;
+    scenes::SpringGunParams p;      // m=0.5, k=150, x₀=0.3
+    World w;
+    auto meta = scenes::buildSpringGun(w, p);
+    const double E0 = p.k * p.x0 * p.x0 / 2.0;   // 6.75 Дж
+    CHECK(E0 == doctest::Approx(6.75).epsilon(1e-12));
+    // страховка отрыва: x₀ > 2mg·cosβ/k
+    World wt; auto mt = scenes::buildSpringGun(wt, p);
+    scenes::SpringGunParams bad = p;             // слишком слабое сжатие
+    bad.x0 = 0.05;
+    World ww; auto mw = scenes::buildSpringGun(ww, bad);
+    const double t1w = std::acos(-(0.5 * 9.81 * 0.9945 / 150.0) /
+                                 (0.05 - 0.5 * 9.81 * 0.9945 / 150.0)) /
+                       std::sqrt(150.0 / 0.5);
+    runStepHook(mw, ww, t1w + 1.0 / 240.0);     // после «отрыва»
+    // ЗСЭ в полёте: Ek + mgΔh = kx₀²/2 в нескольких точках
+    for (double t : {0.15, 0.3, 0.5, 0.8}) {
+        World we; auto me = scenes::buildSpringGun(we, p);
+        runStepHook(me, we, t);
+        const Body& b = we.bodies()[0];
+        const double E = 0.5 * p.m * b.vel.len2() + p.m * 9.81 *
+                          (b.pos.y - std::cos(6.0 * std::numbers::pi /
+                                             180.0) * (0.6 - p.x0 + 0.1));
+        CHECK(E == doctest::Approx(E0).epsilon(1e-6));
+    }
+    // в конце: лежит на земле (неупругий удар)
+    runStepHook(meta, w, meta.duration);
+    CHECK(w.bodies()[0].vel.len() == doctest::Approx(0.0).epsilon(1e-12));
+    CHECK(w.bodies()[0].pos.y == doctest::Approx(0.1).epsilon(1e-9));
+}
+
+TEST_CASE("КПД наклонной: η = A_пол/A_затр < 1, потери — трение") {
+    using namespace phys;
+    scenes::EfficiencyInclineParams p;   // m=20, α=30°, μ=0.2, L=4
+    World w;
+    auto meta = scenes::buildEfficiencyIncline(w, p);
+    const double al = p.alphaDeg * std::numbers::pi / 180.0;
+    const double F = p.m * 9.81 * (std::sin(al) + p.mu * std::cos(al));
+    const double Apol = p.m * 9.81 * p.L * std::sin(al);
+    const double Azatr = F * p.L;
+    // КПД = sinα/(sinα+μcosα) < 1: всегда меньше единицы
+    const double eta = std::sin(al) / (std::sin(al) + p.mu * std::cos(al));
+    CHECK(eta == doctest::Approx(Apol / Azatr).epsilon(1e-12));
+    CHECK(eta < 1.0);
+    CHECK(eta == doctest::Approx(0.7427).epsilon(1e-4));
+    // потери = работа трения: μmg·cosα·L = A_затр − A_пол
+    CHECK(p.mu * p.m * 9.81 * std::cos(al) * p.L ==
+          doctest::Approx(Azatr - Apol).epsilon(1e-9));
+    // груз проехал ровно L вдоль склона (равномерно): длина перемещения
+    // от старта (старт: s₀ = 0.5 вдоль склона + r/2 по нормали)
+    runStepHook(meta, w, meta.duration);
+    const Vec2 st{0.5 * std::cos(al) - std::sin(al) * 0.11,
+                  0.5 * std::sin(al) + std::cos(al) * 0.11};
+    const double s = std::hypot(w.bodies()[0].pos.x - st.x,
+                                w.bodies()[0].pos.y - st.y);
+    CHECK(s == doctest::Approx(p.L).epsilon(1e-9));
+}

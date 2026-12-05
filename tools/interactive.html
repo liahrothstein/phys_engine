@@ -360,6 +360,14 @@ const CATALOG = [
   ["inelastic_collision","Неупругий удар (сцепка)","momentum"],
   ["momentum_projection","Проекция импульса",   "momentum"],
   ["momentum_vector","Векторный метод ЗСИ",      "momentum"],
+  ["work_force","Работа силы A = FS·cosα","work"],
+  ["work_area","Работа — площадь под F(x)","work"],
+  ["power_motion","Мощность P = Fv","work"],
+  ["kinetic_stop","Теорема о кин. энергии","work"],
+  ["potential_gravity","Потенциальная энергия mgh","work"],
+  ["energy_hill","ЗСЭ — скатывание с горки","work"],
+  ["spring_gun","Пружинная пушка","work"],
+  ["efficiency_incline","КПД наклонной плоскости","work"],
   ["stars",         "Двойная звезда",            "mechanics"],
   ["oscillator",    "Пружинный осциллятор",      "mechanics"],
   ["ballistics",    "Баллистика с сопротивлением","mechanics"],
@@ -370,6 +378,7 @@ const SECTIONS = [
   ["statics",    "Статика"],
   ["hydro",      "Гидростатика"],
   ["momentum",   "Импульс"],
+  ["work",      "Работа и энергия"],
   ["mechanics",  "Механика"],
 ];
 const SCENE_IDS = CATALOG.map(e => e[0]);
@@ -1426,6 +1435,9 @@ function draw() {
   // ---------- Импульс: стрелки p⃗ и построения (поверх тел) ----------
   if (scene.section === "momentum")
     hydroOverlays.push(() => drawMomentumScene(scene, st, view, w, h));
+  // ---------- Работа и энергия: построения и подписи (поверх тел) ----
+  if (scene.section === "work")
+    hydroOverlays.push(() => drawWorkScene(scene, st, view, w, h));
 
   // ---------- Статика: «мебель» сцены (за телами) ----------
   // Криволинейные дорожки (три вида равновесия): параболы + штриховка
@@ -2808,7 +2820,7 @@ function drawVector(p, vx, vy, color, label, k, side = 1, atTip = false) {
 }
 
 // ---------- Размерные линии (h, H, S, L, W — как в задачнике) ----------
-function drawDim(a, b, label, side = 1, view, w, h) {
+function drawDim(a, b, label, side = 1, view, w, h, col) {
   const A = project(a, view, w, h), B = project(b, view, w, h);
   const dx = B[0] - A[0], dy = B[1] - A[1];
   const len = Math.hypot(dx, dy);
@@ -2820,7 +2832,7 @@ function drawDim(a, b, label, side = 1, view, w, h) {
   // Точки размерной линии (с отступом перпендикулярно объекту)
   const A2 = [A[0] + px * off, A[1] + py * off];
   const B2 = [B[0] + px * off, B[1] + py * off];
-  ctx.strokeStyle = "rgba(139,150,179,0.8)";
+  ctx.strokeStyle = col || "rgba(139,150,179,0.8)";
   ctx.lineWidth = 1 * devicePixelRatio;
   // Выносные линии: от точек объекта к размерной (чуть дальше, +3px)
   ctx.beginPath();
@@ -2844,7 +2856,7 @@ function drawDim(a, b, label, side = 1, view, w, h) {
   // Подпись у середины размерной линии, поверх подложки,
   // позиция — через placeLabel (не наезжает на подписи векторов)
   const mx = (A2[0] + B2[0]) / 2, my = (A2[1] + B2[1]) / 2;
-  if (label) placeLabel(label, "#cdd8ec", mx, my, ang, side, 9);
+  if (label) placeLabel(label, col || "#cdd8ec", mx, my, ang, side, 9);
 }
 
 // Величины сцены: h — начальная высота, H — макс. подъём, S — дальность,
@@ -3747,6 +3759,410 @@ function drawMomentumPanel(scene, w, h) {
   ).join("<br>") + `<br>t = ${fr[kk][0].toFixed(2)} с`;
 }
 
+// ---------- Работа и энергия: панель графиков раздела «work» ----------
+// У каждой сцены — свои информативные серии: работы сил (работа тяги
+// растёт, трения — отрицательна, сумма = ΔEk), F(x) с ЖИВОЙ заливкой
+// (работа = площадь под графиком), мощность/работа/Eк (A = Eк — теорема),
+// Ek и тепло Q (зеркальные кривые), энергии ЗСЭ (Ep + Ek = E = const),
+// энергии выстрела (пружина → кинетическая → высота) и полезная/
+// затраченная работы (наклоны различаются на потери трения).
+function drawWorkPanel(scene, w, h) {
+  const n = scene.frames.length;
+  if (n < 2) return;
+  const fr = scene.frames;
+  const hud = (scene.hydro && scene.hydro.hud) || scene.hud || {};
+  const mOf = i => (scene.bodies[i] && scene.bodies[i].mass) || 0;
+  const vel = (k, i) => Math.hypot(fr[k][1][i][2], fr[k][1][i][3]);
+  const D2R = Math.PI / 180;
+  let series = [], units = "A, Дж";
+  let xLabel = "t, с";                 // ось X: время или растяжение x
+  let xMode = null;                    // work_area: ось X = Δl, м
+  let shade = null;                    // work_area: заливка = площадь = A
+  if (scene.id === "work_force") {
+    const S = k => fr[k][1][0][0] - hud.x0;      // путь саней от старта
+    const cA = Math.cos((hud.alpha || 0) * D2R);
+    series = [
+      { arr: fr.map((f, k) => hud.F * cA * S(k)), color: "#ffd166",
+        lbl: "A_тяги" },
+      { arr: fr.map((f, k) => -hud.mu * hud.N * S(k)), color: "#ff9ecb",
+        lbl: "A_тр" },
+      { arr: fr.map((f, k) => (hud.F * cA - hud.mu * hud.N) * S(k)),
+        color: "#7ce38b", lbl: "ΣA", dash: true },
+    ];
+  } else if (scene.id === "work_area") {
+    const dl = k => fr[k][1][1][0] - fr[0][1][1][0]; // растяжение пружины
+    series = [
+      { arr: fr.map((f, k) => hud.k * dl(k)), color: "#ffd166",
+        lbl: "F" },
+      { arr: fr.map((f, k) => hud.k * dl(k) * dl(k) / 2), color: "#7ce38b",
+        lbl: "A" },
+    ];
+    units = "F, Н · A, Дж";
+    xLabel = "x, м";                   // деления оси X — в метрах тяги
+    xMode = { toX: k => dl(k), end: hud.x0 };
+    shade = { i: 0, color: "rgba(255,209,102,0.16)" }; // площадь = работа
+  } else if (scene.id === "power_motion") {
+    series = [
+      { arr: fr.map(f => hud.F * f[1][0][2]), color: "#ffd166",
+        lbl: "P" },
+      { arr: fr.map(f => hud.F * (f[1][0][0] - hud.x0)), color: "#5aa8e8",
+        lbl: "A" },
+      { arr: fr.map(f => 0.5 * mOf(0) * f[1][0][2] * f[1][0][2]),
+        color: "#7ce38b", lbl: "Eк", dash: true },
+    ];
+    units = "P, Вт · A, Дж";
+  } else if (scene.id === "kinetic_stop") {
+    const Ek = k => 0.5 * mOf(0) * vel(k, 0) * vel(k, 0);
+    series = [
+      { arr: fr.map((f, k) => Ek(k)), color: "#5aa8e8", lbl: "Eк" },
+      { arr: fr.map((f, k) => hud.Ek0 - Ek(k)), color: "#ff7b72",
+        lbl: "Q" },
+      { arr: fr.map(() => hud.Ek0), color: "#ffd166", lbl: "Eк+Q",
+        dash: true },
+    ];
+    units = "E, Дж";
+  } else if (scene.id === "potential_gravity" ||
+             scene.id === "energy_hill") {
+    const rB = (scene.bodies[0] && scene.bodies[0].radius) || 0;
+    const Ep = k => mOf(0) * 9.81 * (fr[k][1][0][1] - rB);
+    const Ek = k => 0.5 * mOf(0) * vel(k, 0) * vel(k, 0);
+    // h и v — на ОСНОВНОМ ВИДЕ сцены (hvOnCanvas), НЕ на панели:
+    // шесть кривых нагромождали график (просьба пользователя)
+    series = [
+      { arr: fr.map((f, k) => Ep(k)), color: "#7ce38b", lbl: "Ep" },
+      { arr: fr.map((f, k) => Ek(k)), color: "#5aa8e8", lbl: "Eк" },
+      { arr: fr.map((f, k) => Ep(k) + Ek(k)), color: "#ffd166", lbl: "E",
+        dash: true },
+    ];
+    units = "E, Дж";
+  } else if (scene.id === "spring_gun") {
+    const dist = k => Math.hypot(fr[k][1][0][0], fr[k][1][0][1]);
+    const dl = k => fr[k][0] < hud.t1 - 1e-9
+      ? Math.max(0, hud.L0 + 0.1 - dist(k)) : 0;  // сжатие (до отрыва)
+    const EpS = k => hud.k * dl(k) * dl(k) / 2;
+    const Ek = k => 0.5 * mOf(0) * vel(k, 0) * vel(k, 0);
+    const EpG = k => mOf(0) * 9.81 * (fr[k][1][0][1] - hud.yStart);
+    // h и v — на ОСНОВНОМ ВИДЕ сцены (hvOnCanvas), НЕ на панели
+    series = [
+      { arr: fr.map((f, k) => EpS(k)), color: "#ffb347", lbl: "Ep пруж" },
+      { arr: fr.map((f, k) => Ek(k)), color: "#5aa8e8", lbl: "Eк" },
+      { arr: fr.map((f, k) => EpG(k)), color: "#7ce38b", lbl: "Ep гр" },
+      { arr: fr.map((f, k) => EpS(k) + Ek(k) + EpG(k)), color: "#ffd166",
+        lbl: "E", dash: true },
+    ];
+    units = "E, Дж";
+  } else if (scene.id === "efficiency_incline") {
+    const s = k => Math.max(0, fr[k][0]) * hud.v;  // путь вдоль склона
+    const al = (hud.alpha || 0) * D2R, g = 9.81;
+    series = [
+      { arr: fr.map((f, k) => hud.m * g * Math.sin(al) * s(k)),
+        color: "#7ce38b", lbl: "A_пол" },
+      { arr: fr.map((f, k) => hud.F * s(k)), color: "#ffd166",
+        lbl: "A_затр" },
+      { arr: fr.map((f, k) => hud.mu * hud.m * g * Math.cos(al) * s(k)),
+        color: "#ff7b72", lbl: "Q" },
+    ];
+  } else return;
+
+  const mL = 40 * devicePixelRatio, mB = 16 * devicePixelRatio,
+        mT = 6 * devicePixelRatio, mR = 8 * devicePixelRatio;
+  const pw = w - mL - mR, ph = h - mT - mB;
+  const X = k => mL + k / (n - 1) * pw;
+  let lo = Infinity, hi = -Infinity;
+  for (const s of series)
+    for (const v of s.arr) { if (v < lo) lo = v; if (v > hi) hi = v; }
+  if (!isFinite(lo)) return;
+  if (hi - lo < 1e-9) { lo -= 0.5; hi += 0.5; }
+  const pad = (hi - lo) * 0.12; lo -= pad; hi += pad;
+  const Y = v => mT + ph - (v - lo) / (hi - lo) * ph;
+  if (lo < 0 && hi > 0) {              // нулевая ось (работы со знаком)
+    ectx.strokeStyle = "rgba(139,150,179,0.6)";
+    ectx.lineWidth = 1 * devicePixelRatio;
+    ectx.beginPath();
+    ectx.moveTo(mL, Y(0)); ectx.lineTo(w - mR, Y(0)); ectx.stroke();
+  }
+  // work_area: ЖИВАЯ заливка — площадь под F(x) до текущего кадра = A(t)
+  if (shade) {
+    const kk = Math.min(n - 1, Math.round(state.frame));
+    ectx.fillStyle = shade.color;
+    ectx.beginPath();
+    ectx.moveTo(X(0), Y(0));
+    for (let k = 0; k <= kk; k++)
+      ectx.lineTo(X(k), Y(series[shade.i].arr[k]));
+    ectx.lineTo(X(kk), Y(0));
+    ectx.closePath();
+    ectx.fill();
+  }
+  for (const s of series) {
+    ectx.strokeStyle = s.color;
+    ectx.lineWidth = 1.6 * devicePixelRatio;
+    if (s.dash) ectx.setLineDash([5, 4]);
+    ectx.beginPath();
+    s.arr.forEach((v, k) => {
+      const x = X(k), y = Y(v);
+      k ? ectx.lineTo(x, y) : ectx.moveTo(x, y);
+    });
+    ectx.stroke();
+    ectx.setLineDash([]);
+  }
+  // деления слева — «красивые» 1-2-5
+  const raw = (hi - lo) / 4, pow = Math.pow(10, Math.floor(Math.log10(raw)));
+  let step = pow * 10;
+  for (const m of [1, 2, 5, 10]) if (pow * m >= raw) { step = pow * m; break; }
+  ectx.font = `${10 * devicePixelRatio}px system-ui`;
+  ectx.fillStyle = "rgba(139,150,179,0.9)";
+  ectx.textAlign = "right"; ectx.textBaseline = "middle";
+  for (let v = Math.ceil(lo / step) * step; v <= hi + step * 1e-6; v += step) {
+    const y = Y(v);
+    if (y < mT || y > mT + ph) continue;
+    ectx.fillText(Math.abs(v) >= 100 ? v.toFixed(0) : +v.toFixed(2) + "",
+                  mL - 4 * devicePixelRatio, y);
+  }
+  // рамка + ось X: время (или растяжение пружины у work_area)
+  ectx.strokeStyle = "rgba(139,150,179,0.45)";
+  ectx.lineWidth = 1;
+  ectx.strokeRect(mL, mT, pw, ph);
+  const axEnd = xMode ? xMode.end : fr[n - 1][0];
+  ectx.textAlign = "center"; ectx.textBaseline = "top";
+  const rawX = axEnd / 4, powX = Math.pow(10,
+                        Math.floor(Math.log10(rawX || 1)));
+  let stepX = powX * 10;
+  for (const m of [1, 2, 5, 10]) if (powX * m >= rawX) { stepX = powX * m; break; }
+  for (let xv = 0; xv <= axEnd + stepX * 1e-6; xv += stepX) {
+    const x = mL + xv / axEnd * pw;
+    if (x > w - mR) continue;
+    ectx.fillText(+xv.toFixed(2) + "", x, mT + ph + 4 * devicePixelRatio);
+  }
+  // легенда + единицы + маркер текущего кадра. Легенда ПЕРЕНОСИТСЯ на
+  // следующую строку, если не влезает (панель интерактива узкая — 240px:
+  // хвост легенды и единицы резались о край, VLM-ревью); единицы —
+  // строкой ниже ПОСЛЕДНЕЙ строки легенды, справа.
+  ectx.textAlign = "left"; ectx.textBaseline = "alphabetic";
+  ectx.font = `600 ${10.5 * devicePixelRatio}px system-ui`;
+  const rowStep = 14 * devicePixelRatio;
+  const rowY = r => mT + (8 + r * rowStep) * devicePixelRatio;
+  let lx = mL + 8 * devicePixelRatio, row = 0;
+  for (const s of series) {
+    const itemW = (15 + 14 + s.lbl.length * 6.4) * devicePixelRatio;
+    if (lx + itemW > w - 8 * devicePixelRatio && row < 2) {
+      lx = mL + 8 * devicePixelRatio; row++;
+    }
+    ectx.strokeStyle = s.color;
+    ectx.lineWidth = 2.4 * devicePixelRatio;
+    ectx.beginPath();
+    ectx.moveTo(lx, rowY(row));
+    ectx.lineTo(lx + 12 * devicePixelRatio, rowY(row));
+    ectx.stroke();
+    ectx.fillStyle = s.color;
+    ectx.fillText(s.lbl, lx + 15 * devicePixelRatio,
+                 rowY(row) + 3.5 * devicePixelRatio);
+    lx += itemW;
+  }
+  ectx.fillStyle = "rgba(139,150,179,0.9)";
+  ectx.textAlign = "right";
+  ectx.font = `${10.5 * devicePixelRatio}px system-ui`;
+  ectx.fillText(units, w - 4 * devicePixelRatio, rowY(row) + 14 *
+               devicePixelRatio);
+  ectx.fillText(xLabel, w - 4 * devicePixelRatio, h - 2 * devicePixelRatio);
+  const kx = X(Math.round(state.frame));
+  ectx.strokeStyle = "rgba(91,140,255,0.9)";
+  ectx.lineWidth = 1;
+  ectx.beginPath();
+  ectx.moveTo(kx, mT); ectx.lineTo(kx, mT + ph);
+  ectx.stroke();
+  // текущие значения — секундомер урока
+  const kk = Math.min(n - 1, Math.round(state.frame));
+  $("einfo").innerHTML = series.map(s =>
+    `<span style="color:${s.color}">— ${s.lbl}</span><br>` +
+    `${s.lbl} = ${Math.abs(s.arr[kk]) >= 100 ? s.arr[kk].toFixed(0)
+      : s.arr[kk].toFixed(2)}`
+  ).join("<br>") + `<br>t = ${fr[kk][0].toFixed(2)} с`;
+}
+
+// ---------- Работа и энергия: построения и подписи раздела «work» ------
+// Шероховатый участок (трение), склон горки с высотной размерной линией,
+// пружина пушки (после отрыва — успокоилась на природной длине) и подписи
+// с ТЕКУЩИМИ числами по фазам движения.
+function drawWorkScene(scene, st, view, w, h) {
+  const hud = (scene.hydro && scene.hydro.hud) || scene.hud || {};
+  const P = (x, y) => project([x, y], view, w, h);
+  const caption = (text, y) =>
+    placeLabel(text, "#8b96b3", P(0, y)[0], P(0, y)[1], 0, -1, 12);
+  // h и v НА ОСНОВНОМ ВИДЕ энергосцен (просьба пользователя): сиреневая
+  // размерная от земли до НИЗА тела (это же высота mgh) + красная
+  // стрелка скорости от КРАЯ тела — короткие v (зенит) не прячутся
+  // внутри габарита; при v < 0.4 м/с — только подпись с числом
+  const hvOnCanvas = (rW, dimOK = true) => {
+    const b = st.bodies[0];
+    if (dimOK)
+      drawDim([b[0], 0], [b[0], b[1] - rW],
+              `h = ${(b[1] - rW).toFixed(2)} м`, -1, view, w, h,
+              "#b48ce8");
+    const p = P(b[0], b[1]), vAbs = Math.hypot(b[2], b[3]);
+    if (vAbs < 0.4) {          // зенит/покой: стрелка-огрызок не
+      const vt = vAbs < 0.05 ? "0" : vAbs.toFixed(1);  // наглядна
+      placeLabel(`v = ${vt} м/с`, "#ff7b72",
+                 p[0] + 36 * devicePixelRatio,
+                 p[1] - 28 * devicePixelRatio, 0, -1, 9);
+      return;
+    }
+    const s0 = P(0, 0), s1 = P(1, 0);  // масштаб: px на метр
+    const pxm = Math.hypot(s1[0] - s0[0], s1[1] - s0[1]);
+    const off = rW * pxm + 3 * devicePixelRatio;
+    drawVector([p[0] + b[2] / vAbs * off, p[1] - b[3] / vAbs * off],
+               b[2], b[3], "#ff7b72",
+               `v = ${vAbs.toFixed(1)} м/с`, 16 * devicePixelRatio, 1);
+  };
+  // Подпись в ВЕРХНИЙ ЛЕВЫЙ угол канвы (пиксели): нижний край занят
+  // блоком заметок сцены — подписи у мира y = −0.5 наезжали на него
+  // (VLM-ревью). Верхний левый угол у этих сцен всегда свободен.
+  const captionTop = (text) => {
+    // y = 58px: ПОД HUD-блоком (время/скорость в левом верхнем углу),
+    // но выше действия сцены (VLM: подпись под HUD была нечитаема)
+    ctx.font = `600 ${12 * devicePixelRatio}px system-ui`;
+    ctx.textAlign = "left"; ctx.textBaseline = "top";
+    ctx.fillStyle = "#aeb8cc";
+    ctx.fillText(text, 10 * devicePixelRatio, 58 * devicePixelRatio);
+  };
+  const t = st.t, D2R = Math.PI / 180;
+  if (scene.id === "work_force") {
+    const S = Math.max(0, t * hud.v);
+    const AF = hud.F * S * Math.cos((hud.alpha || 0) * D2R);
+    caption(`A_тяги = FS·cosα = ${AF.toFixed(1)} Дж · A_тр = ` +
+            `−${(hud.mu * hud.N * S).toFixed(1)} Дж · ΣA = ΔEк = 0 ` +
+            `(равномерно) · A_тяж = 0 (mg ⊥ S)`, 1.55);
+  } else if (scene.id === "work_area") {
+    const dl = st.bodies[1][0] - (-1.0);
+    caption(`F = kx = ${(hud.k * dl).toFixed(0)} Н · A = kx²/2 = ` +
+            `${(hud.k * dl * dl / 2).toFixed(1)} Дж — площадь под F(x) ` +
+            `(сила ПЕРЕМЕННАЯ: A ≠ FS!)`, 1.15);
+  } else if (scene.id === "power_motion") {
+    const v = st.bodies[0][2], x = st.bodies[0][0] - hud.x0;
+    caption(`v = at = ${v.toFixed(2)} м/с · P = Fv = ${(hud.F * v).toFixed(1)}` +
+            ` Вт · A = Fx = ${(hud.F * x).toFixed(1)} Дж = Eк (теорема!)`,
+            1.35);
+  } else if (scene.id === "kinetic_stop") {
+    // шероховатый участок: розовые засечки над полом от маркера x = 0
+    ctx.strokeStyle = "rgba(255,158,203,0.8)";
+    ctx.lineWidth = 1.4 * devicePixelRatio;
+    for (let x = 0.12; x < 3.4; x += 0.22) {
+      const a = P(x, 0);
+      ctx.beginPath();
+      ctx.moveTo(a[0], a[1] - 3 * devicePixelRatio);
+      ctx.lineTo(a[0], a[1] - 9 * devicePixelRatio);
+      ctx.stroke();
+    }
+    const Ek = 0.5 * hud.m * st.bodies[0][2] * st.bodies[0][2];
+    if (t < hud.t1)
+      caption(`гладкий пол: трения нет — Eк = ${hud.Ek0.toFixed(1)} Дж = const`,
+              1.3);
+    else if (t < hud.tstop)
+      caption(`торможение: A_тр = −μmgS → Eк = ${Ek.toFixed(1)} Дж, ` +
+              `тепло Q = ${(hud.Ek0 - Ek).toFixed(1)} Дж (Eк + Q = const)`,
+              1.3);
+    else
+      caption(`остановка: вся Eк (${hud.Ek0.toFixed(0)} Дж) перешла в ` +
+              `тепло Q — тормозной путь S = v₀²/(2μg) = ${hud.S.toFixed(2)} м`,
+              1.3);
+  } else if (scene.id === "potential_gravity") {
+    const rB = scene.bodies[0].radius;
+    const Ek = 0.5 * hud.m * st.bodies[0][3] * st.bodies[0][3];
+    const Ep = hud.m * hud.g * (st.bodies[0][1] - rB);
+    const vPg = st.bodies[0][3], hPg = st.bodies[0][1] - rB; // v_y, высота
+    hvOnCanvas(rB);          // h-размерная + вектор v на основном виде
+    if (t < hud.v0 / hud.g)
+      captionTop(`подъём: v = ${vPg.toFixed(1)} м/с, h = ${hPg.toFixed(1)} м — ` +
+              `Eк → Ep · E = ${hud.E0.toFixed(1)} Дж = const`);
+    else if (t < hud.tF)
+      captionTop(`спуск: v = ${vPg.toFixed(1)} м/с, h = ${hPg.toFixed(1)} м — ` +
+              `Ep → Eк · E = ${hud.E0.toFixed(1)} Дж = const`);
+    else
+      captionTop(`удар о землю — неупругий: вся Eк ` +
+              `${(0.5 * hud.m * hud.v0 * hud.v0).toFixed(1)} Дж → тепло ` +
+              `и деформация`);
+  } else if (scene.id === "energy_hill") {
+    // склон: линия от вершины к подножию + штриховка под ним
+    const a = P(hud.xTop, hud.h), b = P(0, 0);
+    ctx.strokeStyle = "#7a8494";
+    ctx.lineWidth = 3 * devicePixelRatio;
+    ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]);
+    ctx.stroke();
+    ctx.strokeStyle = "rgba(122,132,148,0.55)";
+    ctx.lineWidth = 1.2 * devicePixelRatio;
+    for (let f = 0.12; f < 1.0; f += 0.13) {
+      const px = a[0] + (b[0] - a[0]) * f, py = a[1] + (b[1] - a[1]) * f;
+      ctx.beginPath();
+      ctx.moveTo(px, py);
+      ctx.lineTo(px - 8 * devicePixelRatio, py + 8 * devicePixelRatio);
+      ctx.stroke();
+    }
+    // стартовая высота h₀ у вершины (пунктир + подпись) — НЕ текущая!
+    const hx = P(hud.xTop - 0.28, hud.h), hb = P(hud.xTop - 0.28, 0);
+    ctx.strokeStyle = "rgba(139,150,179,0.8)";
+    ctx.lineWidth = 1.2 * devicePixelRatio;
+    ctx.setLineDash([5, 4]);
+    ctx.beginPath(); ctx.moveTo(hx[0], hx[1]); ctx.lineTo(hb[0], hb[1]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    placeLabel(`h₀ = ${hud.h.toFixed(1)} м`, "#8b96b3",
+               (hx[0] + hb[0]) / 2 - 30 * devicePixelRatio,
+               (hx[1] + hb[1]) / 2, 0, -1, 11);
+    hvOnCanvas(scene.bodies[0].radius);   // текущая h + вектор v
+    const vHill = Math.hypot(st.bodies[0][2], st.bodies[0][3]);
+    const hHill = st.bodies[0][1] - scene.bodies[0].radius;
+    if (t < hud.t1)
+      captionTop(`скатывание: h = ${hHill.toFixed(1)} м, v = ${vHill.toFixed(1)}` +
+              ` м/с — внизу v = √(2gh) = ${hud.v1.toFixed(2)} м/с`);
+    else
+      captionTop(`выезд: v = √(2gh) = ${hud.v1.toFixed(2)} м/с — НЕ зависит ` +
+              `от крутизны склона (меняй α!)`);
+  } else if (scene.id === "spring_gun") {
+    // пружина: зигзаг вдоль оси ствола от базы до верха (до отрыва —
+    // до шара, после — природная длина: пружина «успокоилась»)
+    const beta = (hud.beta || 6) * D2R;
+    const db = Math.sin(beta), dc = Math.cos(beta);
+    let sEnd;                          // длина пружины вдоль оси
+    if (t < hud.t1) {
+      const dist = Math.hypot(st.bodies[0][0], st.bodies[0][1]);
+      sEnd = Math.max(0.12, dist - 0.1); // минус радиус шара
+    } else sEnd = hud.L0;
+    const nSeg = 7, amp = 0.045;
+    const along = s => P(db * s, dc * s);
+    const perp = s => P(db * s + dc * amp, dc * s - db * amp);
+    ctx.strokeStyle = "#c8d2e4";
+    ctx.lineWidth = 2 * devicePixelRatio;
+    ctx.beginPath();
+    let p0 = along(0);
+    ctx.moveTo(p0[0], p0[1]);
+    for (let i = 1; i <= nSeg; i++) {
+      const s = sEnd * i / nSeg;
+      const pt = i % 2 ? perp(s) : along(s);
+      ctx.lineTo(pt[0], pt[1]);
+    }
+    ctx.stroke();
+    // размерная h — ПОСЛЕ отрыва из ствола (внутри ствола h не
+    // наглядна); вектор v — всегда: рост при разгоне виден в стволе
+    hvOnCanvas(0.1, t >= hud.t1);
+    const vGun = Math.hypot(st.bodies[0][2], st.bodies[0][3]);
+    const hGun = st.bodies[0][1] - 0.1;   // высота шара над землёй
+    if (t < hud.t1)
+      captionTop(`разгон: v = ${vGun.toFixed(1)} м/с, h = ${hGun.toFixed(1)} м ` +
+              `— Ep_пруж → Eк + Ep_грав (E = const)`);
+    else if (t < hud.tLand)
+      captionTop(`полёт: v = ${vGun.toFixed(1)}, h = ${hGun.toFixed(1)} — ` +
+              `Eк ↔ Ep_грав (в зените — вся потенциальная)`);
+    else
+      captionTop(`посадка — неупругий удар: механическая энергия → тепло ` +
+              `(подъём был H = kx₀²/(2mg) = ${hud.H.toFixed(2)} м)`);
+  } else if (scene.id === "efficiency_incline") {
+    const s = Math.max(0, t) * hud.v;
+    const Apol = hud.m * 9.81 * Math.sin((hud.alpha || 0) * D2R) * s;
+    captionTop(`η = A_пол/A_затр = ${(hud.eta * 100).toFixed(0)}% · A_пол(t) = ` +
+            `${Apol.toFixed(0)} Дж · A_затр(t) = ${(hud.F * s).toFixed(0)} ` +
+            `Дж (разница — трение: Q = μmg·cosα·L)`);
+  }
+}
+
 // Заголовок панели графиков — ЧТО именно рисует drawEnergy для этой
 // сцены (моменты, p(h), работы, силы, доли, v и координата): раньше
 // везде висело «Скорость и координата», даже у графиков p(h) и M₁/M₂.
@@ -3759,6 +4175,17 @@ function graphTitle(scene) {
   if (scene.section === "momentum")
     return ["inelastic_collision", "elastic_collision", "impulse_force"]
            .includes(scene.id) ? "Импульс и энергия" : "Импульсы тел";
+  if (scene.section === "work")
+    return {
+      work_force:         "Работы сил",
+      work_area:          "F(x): работа = площадь",
+      power_motion:       "Мощность, работа, Eк",
+      kinetic_stop:       "Eк и тепло Q",
+      potential_gravity:  "Ep, Ek, E — ЗСЭ",
+      energy_hill:        "Ep, Ek, E — ЗСЭ",
+      spring_gun:         "Энергии выстрела",
+      efficiency_incline: "Работы: полезная и затраченная",
+    }[scene.id] || "Работа и энергия";
   if (scene.section === "hydro") {
     return {
       snow_shoes:      "Глубина в снегу",
@@ -3808,6 +4235,10 @@ function drawEnergy() {
   // Гидростатика: p(h), уровни, работы пресса, F_A/T, доли погружения
   if (scene.section === "momentum") {
     drawMomentumPanel(scene, w, h);
+    return;
+  }
+  if (scene.section === "work") {
+    drawWorkPanel(scene, w, h);
     return;
   }
   if (scene.section === "hydro") {

@@ -817,6 +817,87 @@ struct MomentumVectorParams {
     double duration = 0.0;         // с; 0 = 2.3
 };
 
+// == Раздел «Работа и энергия» (подготовка к ЦТ) ==
+
+// Работа силы A = FS·cosα: сани тянут РАВНОМЕРНО за верёвку под углом
+// α (F подбирается под равномерность). A_тяги > 0, A_трения < 0,
+// A_тяжести = 0 (сила ⊥ перемещению) — сумма работ = ΔEk = 0.
+struct WorkForceParams {
+    double m = 10.0;             // сани, кг
+    double mu = 0.3;             // коэффициент трения о пол
+    double alphaDeg = 30.0;      // угол верёвки к ГОРИЗОНТУ, °
+    double v = 1.0;              // скорость (равномерная), м/с
+    double duration = 0.0;        // с; 0 = путь 6 м + 1
+};
+
+// Работа переменной силы = ПЛОЩАДЬ под графиком F(x): конец пружины
+// тянут квазистатически (равномерно по времени), F = kx растёт
+// линейно, работа = площадь треугольника = kx₀²/2.
+struct WorkAreaParams {
+    double k = 150.0;            // жёсткость пружины, Н/м
+    double x0 = 0.4;             // конечное растяжение, м
+    double duration = 4.0;       // с (равномерная тяга)
+};
+
+// Мощность P = Fv: разгон постоянной силой F (без сопротивления):
+// v = at, P = Fv = F²t/m растёт ЛИНЕЙНО, работа A = Fx = F²t²/2m.
+struct PowerMotionParams {
+    double m = 2.0;              // тележка, кг
+    double F = 2.0;              // постоянная сила тяги, Н
+    double duration = 5.0;       // с
+};
+
+// Теорема о кинетической энергии A = ΔEk: тележка въезжает с v₀ на
+// шероховатый участок (μ) и тормозит до остановки: Ek → 0, тепло
+// Q = μmgS растёт, Ek + Q = Ek₀ = const (механика не исчезает).
+struct KineticStopParams {
+    double m = 2.0;              // тележка, кг
+    double v0 = 4.0;              // начальная скорость, м/с
+    double mu = 0.4;             // трение шероховатого участка
+    double duration = 0.0;        // с; 0 = 2.4
+};
+
+// Потенциальная энергия Ep = mgh: вертикальный бросок вверх — на подъёме
+// Ek переходит в Ep, на спуске обратно, полная E = mv₀²/2 = const.
+struct PotentialGravityParams {
+    double m = 0.5;              // мяч, кг
+    double v0 = 6.0;             // начальная скорость (вверх), м/с
+    double g = 9.81;             // м/с² (1.62 — Луна, 3.71 — Марс)
+    double duration = 0.0;        // с; 0 = полёт + 0.2
+};
+
+// ЗСЭ — скатывание с горки: шар соскальзывает без трения со склона
+// высотой h — внизу v = √(2gh) НЕ зависит от крутизны склона
+// (меняй α — скорость внизу та же при той же высоте!).
+struct EnergyHillParams {
+    double m = 0.5;              // шар, кг
+    double h = 1.2;              // высота вершины склона, м
+    double alphaDeg = 30.0;      // крутизна склона, ° (L = h/sinα)
+    double duration = 0.0;        // с; 0 = склон + 1
+};
+
+// Пружинная пушка: сжатая на x₀ пружина (Ep = kx₀²/2) выстреливает
+// шар вверх — разгон гармоникой до отрыва (x = 0), далее свободный
+// полёт: Ep_пруж → Ek + Ep_грав, полная E = kx₀²/2 = const.
+struct SpringGunParams {
+    double m = 0.5;              // шар, кг
+    double k = 150.0;            // жёсткость пружины, Н/м
+    double x0 = 0.3;             // сжатие пружины, м (> 2mg/k!)
+    double g = 9.81;             // м/с²
+    double duration = 0.0;       // с; 0 = выстрел + полёт
+};
+
+// КПД наклонной плоскости: груз тянут РАВНОМЕРНО вверх по склону,
+// A_полезн = mgh, A_затр = F·L (F = mg(sinα + μcosα)), потери — трение,
+// η = A_пол/A_затр = sinα/(sinα + μcosα) < 1 всегда.
+struct EfficiencyInclineParams {
+    double m = 20.0;             // груз, кг
+    double alphaDeg = 30.0;      // угол склона, °
+    double mu = 0.2;             // трение о склон
+    double L = 4.0;              // длина склона, м
+    double duration = 0.0;       // с; 0 = L/v + 1
+};
+
 // Значения из формы (карта может быть неполной или пустой) → параметры
 // сцены. Числа клампятся по диапазонам meta.fields соответствующей сборки,
 // поэтому сборка с дефолтами — единственный источник диапазонов.
@@ -856,6 +937,19 @@ InelasticCollisionParams makeInelasticCollisionParams(
 MomentumProjectionParams makeMomentumProjectionParams(
     const std::map<std::string, double>& in);
 MomentumVectorParams makeMomentumVectorParams(
+    const std::map<std::string, double>& in);
+WorkForceParams makeWorkForceParams(
+    const std::map<std::string, double>& in);
+WorkAreaParams makeWorkAreaParams(const std::map<std::string, double>& in);
+PowerMotionParams makePowerMotionParams(
+    const std::map<std::string, double>& in);
+KineticStopParams makeKineticStopParams(
+    const std::map<std::string, double>& in);
+PotentialGravityParams makePotentialGravityParams(
+    const std::map<std::string, double>& in);
+EnergyHillParams makeEnergyHillParams(const std::map<std::string, double>& in);
+SpringGunParams makeSpringGunParams(const std::map<std::string, double>& in);
+EfficiencyInclineParams makeEfficiencyInclineParams(
     const std::map<std::string, double>& in);
 EquilibriumParams makeEquilibriumParams(const std::map<std::string, double>& in);
 ForceBalanceParams makeForceBalanceParams(const std::map<std::string, double>& in);
@@ -915,6 +1009,14 @@ SceneMeta buildInelasticCollision(
 SceneMeta buildMomentumProjection(
     World& w, const MomentumProjectionParams& p = {});
 SceneMeta buildMomentumVector(World& w, const MomentumVectorParams& p = {});
+SceneMeta buildWorkForce(World& w, const WorkForceParams& p = {});
+SceneMeta buildWorkArea(World& w, const WorkAreaParams& p = {});
+SceneMeta buildPowerMotion(World& w, const PowerMotionParams& p = {});
+SceneMeta buildKineticStop(World& w, const KineticStopParams& p = {});
+SceneMeta buildPotentialGravity(World& w, const PotentialGravityParams& p = {});
+SceneMeta buildEnergyHill(World& w, const EnergyHillParams& p = {});
+SceneMeta buildSpringGun(World& w, const SpringGunParams& p = {});
+SceneMeta buildEfficiencyIncline(World& w, const EfficiencyInclineParams& p = {});
 SceneMeta buildEquilibrium(World& w, const EquilibriumParams& p = {});
 SceneMeta buildForceBalance(World& w, const ForceBalanceParams& p = {});
 SceneMeta buildMoment(World& w, const MomentParams& p = {});
@@ -975,6 +1077,10 @@ inline std::vector<std::string> sceneIds() {
         "momentum_basics", "impulse_force", "elastic_wall",
         "elastic_collision", "inelastic_collision", "momentum_projection",
         "momentum_vector",
+        // Работа и энергия
+        "work_force", "work_area", "power_motion", "kinetic_stop",
+        "potential_gravity", "energy_hill", "spring_gun",
+        "efficiency_incline",
         // Механика
         "stars", "oscillator", "ballistics",
     };

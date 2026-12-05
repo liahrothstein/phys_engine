@@ -109,6 +109,8 @@ SCENES = uniform avg_speed accel decel uturn free_fall horiz_throw \
 	float_block float_liquids float_conditions \
 	momentum_basics impulse_force elastic_wall elastic_collision \
 	inelastic_collision momentum_projection momentum_vector \
+	work_force work_area power_motion kinetic_stop potential_gravity \
+	energy_hill spring_gun efficiency_incline \
 	angled_throw river_crossing circular stars oscillator ballistics
 
 viewer: $(CLI)
