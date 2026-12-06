@@ -265,6 +265,14 @@ struct SceneMeta {
     // Программные тела (лифт): вызывается прогоном перед каждым шагом —
     // сцена двигает кабину по расписанию, меняя pos/vel статичного тела.
     std::function<void(World&, double t)> stepHook;
+    // МКТ: подписи и значения канала кадра (серии панели, «измерение»).
+    // Экспортёр пишет значения в КАЖДЫЙ кадр последним слотом:
+    // frames[k] = [t, тела, E, (силы), (моменты), frameVals]. Панель МКТ
+    // рисует эти серии как графики от времени; caption-ы канвы читают их
+    // как «живые показания датчика» (давление по окну, число ударов).
+    std::vector<std::string> frameLabels;
+    std::function<std::vector<double>(const std::vector<Body>&, double t)>
+        frameValues;
     // Полная энергия системы в текущем состоянии (та же формула, что в CSV).
     std::function<double(const std::vector<Body>&)> totalEnergy;
     // Условие досрочной остановки (баллистика: тело ниже земли).
@@ -898,6 +906,98 @@ struct EfficiencyInclineParams {
     double duration = 0.0;       // с; 0 = L/v + 1
 };
 
+// == Параметры сцен раздела «МКТ газа» ==
+// Коробка: ширина 4 м (у поршневых сцен поршень её меняет), высота 2.25 м,
+// глубина 1 м; площадь стенки S = H·1 (на 1 м глубины). Молекулы —
+// одинаковые шары r = 0.14, m₀ = 0.2 кг (модельный масштаб, у Дальтона
+// оранжевые тяжелее: m₂ = 2m₀ → v₂ = v₁/√2 при равной T).
+
+// Принцип давления газа: N молекул при T летают в закрытой коробке,
+// каждая упруго бьётся о стенки; датчик правой стенки считает удары:
+// импульс 2m₀|vx| за удар → средняя сила → p = F̄/S. Панель: давление
+// по скользящему окну (флуктуирует) против теории p = (1/3)m₀n⟨v²⟩.
+struct GasPressureParams {
+    unsigned seed = 0;   // 0 — фиксированный (экспорт/плеер); > 0 —
+                           // случайный прогон («Симулировать»)
+    int N = 45;                  // молекул (n = N/V)
+    double T = 300.0;            // температура → v_кв = √(3kT/m₀), К
+    double duration = 6.0;
+};
+
+// Основное уравнение МКТ p = (1/3)m₀n⟨v²⟩: прогон с разгоном — v_кв
+// растёт линейно от v1 до v2 (⟨v²⟩ и p растут квадратично). Ползунок N
+// меняет концентрацию (новый прогон: p ∝ n), разгон показывает p ∝ ⟨v²⟩.
+struct GasMktEqParams {
+    unsigned seed = 0;   // 0 — фиксированный (экспорт/плеер); > 0 —
+                           // случайный прогон («Симулировать»)
+    int N = 40;
+    double v1 = 2.5;             // v_кв в начале, м/с
+    double v2 = 5.5;             // v_кв в конце, м/с
+    double duration = 6.0;
+};
+
+// Температура → скорость → давление: нагрев T1 → T2 линейно. Молекулы
+// ускоряются: v_кв = √(3kT/m₀) ∝ √T; панель: p = nkT растёт ЛИНЕЙНО по T.
+// Канва: термометр; подписи v_кв и ⟨E⟩ = (3/2)kT.
+struct GasTemperatureParams {
+    unsigned seed = 0;   // 0 — фиксированный (экспорт/плеер); > 0 —
+                           // случайный прогон («Симулировать»)
+    int N = 40;
+    double T1 = 250.0;           // К в начале
+    double T2 = 450.0;           // К в конце
+    double duration = 6.0;
+};
+
+// Изотерма (Бойль–Мариотт): поршень медленно сжимает V1 → V2 при T = const
+// (термостат поддерживает ⟨v²⟩). Панель: p растёт, pV = const (прямая).
+struct GasIsothermParams {
+    unsigned seed = 0;   // 0 — фиксированный (экспорт/плеер); > 0 —
+                           // случайный прогон («Симулировать»)
+    int N = 40;
+    double T = 300.0;            // К (const)
+    double V1 = 9.0;             // м³ в начале (коробка 4×2.25×1)
+    double V2 = 4.5;             // м³ в конце (медленно: p ×2)
+    double duration = 6.0;
+};
+
+// Изобара (Гей-Люссак): поршень под постоянной нагрузкой (p = const),
+// нагрев T1 → T2 → поршень поднимается, V = NkT/p растёт линейно по T.
+// Панель: V и T растут, V/T = const.
+struct GasIsobarParams {
+    unsigned seed = 0;   // 0 — фиксированный (экспорт/плеер); > 0 —
+                           // случайный прогон («Симулировать»)
+    int N = 40;
+    double T1 = 250.0;
+    double T2 = 450.0;
+    double p = 8.0;               // Па (груз на поршне)
+    double duration = 6.0;
+};
+
+// Изохора (Шарль): закрытая жёсткая коробка (V = const, ползунок V),
+// нагрев T1 → T2 → p = nkT растёт линейно. Канва: манометр; панель:
+// диаграмма p(T) — прямая из абсолютного нуля, как в теории.
+struct GasIsochorParams {
+    unsigned seed = 0;   // 0 — фиксированный (экспорт/плеер); > 0 —
+                           // случайный прогон («Симулировать»)
+    int N = 40;
+    double T1 = 250.0;
+    double T2 = 450.0;
+    double V = 9.0;               // м³ (ширина коробки = V/(H·D))
+    double duration = 6.0;
+};
+
+// Закон Дальтона: смесь двух «газов» — синие N₁ (m₀) и оранжевые N₂
+// (2m₀, при равной T вдвое медленнее). Каждая компонента бьёт в стенку
+// сама по себе: p = p₁ + p₂. Панель: p₁, p₂ и сумма.
+struct GasDaltonParams {
+    unsigned seed = 0;   // 0 — фиксированный (экспорт/плеер); > 0 —
+                           // случайный прогон («Симулировать»)
+    int N1 = 28;                 // синих (лёгкие)
+    int N2 = 24;                 // оранжевых (тяжёлые, 2m₀)
+    double T = 300.0;
+    double duration = 6.0;
+};
+
 // Значения из формы (карта может быть неполной или пустой) → параметры
 // сцены. Числа клампятся по диапазонам meta.fields соответствующей сборки,
 // поэтому сборка с дефолтами — единственный источник диапазонов.
@@ -951,6 +1051,27 @@ EnergyHillParams makeEnergyHillParams(const std::map<std::string, double>& in);
 SpringGunParams makeSpringGunParams(const std::map<std::string, double>& in);
 EfficiencyInclineParams makeEfficiencyInclineParams(
     const std::map<std::string, double>& in);
+
+// == Раздел «МКТ газа» ==
+
+// МОДЕЛЬНЫЕ постоянные (масштаб для наглядности, одинаковы во всех сценах
+// раздела): молекула — шар радиусом 0.14 м, массой m₀ = 0.2 кг; коробка
+// 4×2.25 м на 1 м глубины (V до 9 м³); модельная постоянная Больцмана
+// k = 4 мДж/К — тогда T = 300 K даёт v_кв = √(3kT/m₀) ≈ 4.2 м/с, и все
+// зависимости (p ∝ n, p ∝ ⟨v²⟩, pV = const, V/T = const, p/T = const)
+// — ТОЧНЫЕ формулы, лишь в крупном масштабе. Вещество не конкретизируется:
+// молекулы — одинаковые шары (просьба пользователя).
+GasPressureParams makeGasPressureParams(
+    const std::map<std::string, double>& in);
+GasMktEqParams makeGasMktEqParams(const std::map<std::string, double>& in);
+GasTemperatureParams makeGasTemperatureParams(
+    const std::map<std::string, double>& in);
+GasIsothermParams makeGasIsothermParams(
+    const std::map<std::string, double>& in);
+GasIsobarParams makeGasIsobarParams(const std::map<std::string, double>& in);
+GasIsochorParams makeGasIsochorParams(
+    const std::map<std::string, double>& in);
+GasDaltonParams makeGasDaltonParams(const std::map<std::string, double>& in);
 EquilibriumParams makeEquilibriumParams(const std::map<std::string, double>& in);
 ForceBalanceParams makeForceBalanceParams(const std::map<std::string, double>& in);
 MomentParams makeMomentParams(const std::map<std::string, double>& in);
@@ -1017,6 +1138,13 @@ SceneMeta buildPotentialGravity(World& w, const PotentialGravityParams& p = {});
 SceneMeta buildEnergyHill(World& w, const EnergyHillParams& p = {});
 SceneMeta buildSpringGun(World& w, const SpringGunParams& p = {});
 SceneMeta buildEfficiencyIncline(World& w, const EfficiencyInclineParams& p = {});
+SceneMeta buildGasPressure(World& w, const GasPressureParams& p = {});
+SceneMeta buildGasMktEq(World& w, const GasMktEqParams& p = {});
+SceneMeta buildGasTemperature(World& w, const GasTemperatureParams& p = {});
+SceneMeta buildGasIsotherm(World& w, const GasIsothermParams& p = {});
+SceneMeta buildGasIsobar(World& w, const GasIsobarParams& p = {});
+SceneMeta buildGasIsochor(World& w, const GasIsochorParams& p = {});
+SceneMeta buildGasDalton(World& w, const GasDaltonParams& p = {});
 SceneMeta buildEquilibrium(World& w, const EquilibriumParams& p = {});
 SceneMeta buildForceBalance(World& w, const ForceBalanceParams& p = {});
 SceneMeta buildMoment(World& w, const MomentParams& p = {});
@@ -1081,6 +1209,9 @@ inline std::vector<std::string> sceneIds() {
         "work_force", "work_area", "power_motion", "kinetic_stop",
         "potential_gravity", "energy_hill", "spring_gun",
         "efficiency_incline",
+        // МКТ газа
+        "gas_pressure", "gas_mkt_eq", "gas_temperature", "gas_isotherm",
+        "gas_isobar", "gas_isochor", "gas_dalton",
         // Механика
         "stars", "oscillator", "ballistics",
     };

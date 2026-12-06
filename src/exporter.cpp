@@ -269,6 +269,12 @@ std::string exportSceneJson(const scenes::SceneMeta& meta, World& world,
                       anchor.c_str());
         f += buf;
     }
+    f += "],\n\"frameLabels\": [";
+    for (size_t i = 0; i < meta.frameLabels.size(); ++i) {
+        std::snprintf(buf, sizeof(buf), "%s\"%s\"", i ? "," : "",
+                      esc(meta.frameLabels[i]).c_str());
+        f += buf;
+    }
     f += "],\n\"bodies\": [\n";
     for (size_t i = 0; i < meta.bodies.size(); ++i) {
         const auto& b = meta.bodies[i];
@@ -397,6 +403,19 @@ std::string exportSceneJson(const scenes::SceneMeta& meta, World& world,
             for (size_t i = 0; i < meta.momentVecs.size(); ++i) {
                 if (i) f += ",";
                 pf(f, i < mv.size() ? mv[i] : 0.0);
+            }
+            f += "]";
+        }
+        // МКТ: значения каналов кадра (панель/подписи: p_изм и т.п.)
+        if (!meta.frameLabels.empty()) {
+            f += ",";
+            std::vector<double> fv;
+            if (meta.frameValues)
+                fv = meta.frameValues(world.bodies(), tt);
+            f += "[";
+            for (size_t i = 0; i < meta.frameLabels.size(); ++i) {
+                if (i) f += ",";
+                pf(f, i < fv.size() ? fv[i] : 0.0);
             }
             f += "]";
         }

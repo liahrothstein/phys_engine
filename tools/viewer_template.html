@@ -1285,6 +1285,8 @@ function draw() {
   // ---------- Работа и энергия: построения и подписи (поверх тел) ----
   if (scene.section === "work")
     hydroOverlays.push(() => drawWorkScene(scene, st, view, w, h));
+  if (scene.section === "mkt")
+    hydroOverlays.push(() => drawMktScene(scene, st, view, w, h));
 
   // ---------- Статика: «мебель» сцены (за телами) ----------
   // Криволинейные дорожки (три вида равновесия): параболы + штриховка
@@ -1599,7 +1601,8 @@ function draw() {
   // Следы: точки всех кадров ≤ текущего (перерисовываем каждый кадр —
   // кадров ≤ 2 тыс., точек немного, это дёшево).
   scene.bodies.forEach((bm, bi) => {
-    if (bm.isStatic || bm.shape === "cube") return;
+    if (bm.isStatic || bm.shape === "cube" || bm.shape === "ball")
+      return;
     const n = Math.floor(state.frame);
     if (n < 1) return;
     ctx.lineWidth = 1.6 * devicePixelRatio;
@@ -1788,6 +1791,8 @@ function draw() {
       ctx.stroke();
     } else {
     const r = bm.isJoint ? 3.5 * devicePixelRatio
+             : bm.shape === "ball" ? Math.max(3 * devicePixelRatio,
+                                          bm.radius * s)
              : bm.isStatic ? Math.max(2.2 * devicePixelRatio, bm.radius * s)
                           : 9 * devicePixelRatio;
     if (!bm.isStatic) { // ореол
@@ -1954,7 +1959,9 @@ function draw() {
         if (scene.showVelocity)
           drawVector(p, v[2], v[3], scene.velColor || "#ffb347",
                      `v = ${vecSign(scene, v[2], v[3])}${speed.toFixed(1)} м/с`, k, 1);
-      } else if (bm.shape !== "cube") {
+      } else if (bm.shape !== "cube" && scene.section !== "mkt") {
+        // МКТ: скорость у молекул со сцены УБРАНА (просьба — отвлекает;
+        // v_кв и p — в подписях сверху, статистика — на панели)
         ctx.fillStyle = "rgba(221,228,245,0.75)";
         ctx.font = `${10.5 * devicePixelRatio}px system-ui`;
         ctx.textAlign = "center";
@@ -3986,6 +3993,485 @@ function drawWorkScene(scene, st, view, w, h) {
   }
 }
 
+
+// ---------- МКТ газа: сосуд, датчик, поршень, приборы (раздел mkt) ----
+// Молекулы — ШАРЫ (shape "ball"): летают в коробке, упруго бьются о
+// стенки. Датчик давления — ПРАВАЯ стенка жёстких сцен (жёлтая
+// подсветка + вспышки ударов); у поршневых сцен — поршень (изобара —
+// с грузом: p = const). Числа для подписей — из каналов кадра
+// (scene.frameVals: p_изм по окну, p = nkT, T, V) — их строит и
+// экспортёр (для плеера их распаковывает makeScene).
+function drawMktScene(scene, st, view, w, h) {
+  const hud = (scene.hydro && scene.hydro.hud) || scene.hud || {};
+  const P = (x, y) => project([x, y], view, w, h);
+  const t = st.t;
+  const idx = Math.min(scene.frames.length - 1, Math.floor(state.frame));
+  const fv = (scene.frameVals && scene.frameVals[idx]) || [];
+  const val = i => +fv[i] || 0;
+  const H = hud.H || 2.25;
+  const piston = scene.id === "gas_isotherm" || scene.id === "gas_isobar";
+  // ДАТЧИК — жёсткие сцены, КРОМЕ изохоры (просьба: без датчика —
+  // давление показывают приборы-столбики по теории p = nkT)
+  const hasSensor = !piston && scene.id !== "gas_isochor";
+  const nb = scene.bodies.length;
+  const molN = piston ? nb - 1 : nb;
+  const wallX = piston ? st.bodies[nb - 1][0] : (hud.W || 4);
+  const rM = (scene.bodies[0] && scene.bodies[0].radius) || 0.11;
+
+  // Коробка (газ внутри): пол → правая → потолок → левая, единый контур
+  ctx.strokeStyle = "#6b7690";
+  ctx.lineWidth = 3.5 * devicePixelRatio;
+  const bx0 = P(0, 0), bx1 = P(wallX, 0), bx2 = P(wallX, H),
+        bx3 = P(0, H);
+  ctx.beginPath();
+  ctx.moveTo(bx0[0], bx0[1]); ctx.lineTo(bx1[0], bx1[1]);
+  ctx.lineTo(bx2[0], bx2[1]); ctx.lineTo(bx3[0], bx3[1]);
+  ctx.closePath();
+  ctx.stroke();
+
+  // ДАТЧИК давления — правая стенка жёстких сцен (кроме изохоры):
+  // жёлтая полоса снаружи
+  if (hasSensor) {
+    const e0 = P(wallX + 0.1, 0), e1 = P(wallX + 0.1, H);
+    ctx.strokeStyle = "#ffd166";
+    ctx.lineWidth = 5 * devicePixelRatio;
+    ctx.beginPath(); ctx.moveTo(e0[0], e0[1]); ctx.lineTo(e1[0], e1[1]);
+    ctx.stroke();
+    placeLabel("датчик давления", "#ffd166",
+               (e0[0] + e1[0]) / 2 - 64 * devicePixelRatio,
+               (e0[1] + e1[1]) * 0.8, 0, -1, 10);
+  }
+
+  // Вспышки ударов о датчик: молекула у стенки, только что отскочившая
+  // (v_x < 0) — кольцо у места удара; чем ближе к стенке, тем ярче-больше
+  for (let q = 0; q < molN; q++) {
+    const b = st.bodies[q];
+    if (hasSensor && wallX - b[0] < rM * 2.8 && b[2] < 0) {
+      // ВСПЫШКА удара: жёлтое светящееся пятно у стенки (толстого
+      // кольца было мало — терялось на жёлтой полосе датчика, VLM)
+      const p = P(b[0] + rM * 0.75, b[1]);
+      const near = 1 - (wallX - b[0]) / (rM * 2.8);
+      const rr = (6 + 8 * near) * devicePixelRatio;
+      const g = ctx.createRadialGradient(p[0], p[1], 0, p[0], p[1], rr);
+      g.addColorStop(0, "rgba(255,209,102,0.95)");
+      g.addColorStop(1, "rgba(255,209,102,0)");
+      ctx.fillStyle = g;
+      ctx.beginPath(); ctx.arc(p[0], p[1], rr, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // Поршень: тарелка (толстая) + шток вверх; изобара — ГРУЗ на штоке
+  // (груз задаёт p = const — поршень поднимается при нагреве)
+  if (piston) {
+    ctx.strokeStyle = "#8a94a6";
+    ctx.lineWidth = 11 * devicePixelRatio;
+    ctx.beginPath();
+    ctx.moveTo(bx1[0], bx1[1]); ctx.lineTo(bx2[0], bx2[1]);
+    ctx.stroke();
+    const top = st.bodies[nb - 1][1];   // верх штока (там тело поршня)
+    const mid = P(wallX, H / 2), up = P(wallX, top);
+    ctx.lineWidth = 5 * devicePixelRatio;
+    ctx.beginPath(); ctx.moveTo(mid[0], mid[1]); ctx.lineTo(up[0], up[1]);
+    ctx.stroke();
+    if (scene.id === "gas_isobar") {
+      const g = 24 * devicePixelRatio, gw = g * 1.7;
+      ctx.fillStyle = "rgba(138,148,166,0.35)";
+      ctx.fillRect(up[0] - gw / 2, up[1] - g, gw, g);
+      ctx.strokeStyle = "#8a94a6";
+      ctx.lineWidth = 3 * devicePixelRatio;
+      ctx.strokeRect(up[0] - gw / 2, up[1] - g, gw, g);
+      // левее штока: правый край подписи не доходит до приборов
+      // (столбики V/T справа вверху канвы)
+      placeLabel(`груз: p = ${hud.p} Па = const`, "#cdd8ec",
+                 up[0] - 42 * devicePixelRatio,
+                 up[1] - g - 5 * devicePixelRatio, 0, -1, 10);
+    } else {
+      placeLabel("поршень", "#cdd8ec", up[0], up[1], 0, -1, 10);
+    }
+  }
+
+  // Приборы (пиксельные, НИЗ-ПРАВО канвы — не зависят от мира и не
+  // режутся рамкой вида): СТОЛБИКОВЫЕ индикаторы, как термометр/
+  // барометр в PhET — пассивные: просто смотришь, как меняется
+  // величина во время показа. Изотерма: p и V; изобара: V и T; изохора:
+  // p и T; нагрев — T. Почему НИЗ: под коробкой всегда пустая полоса
+  // (пол — линия), а ВВЕРХУ правее коробки при больших V (W до 6 м)
+  // стенка/датчик доходит до края канвы — приборы наезжали бы.
+  // Изохора: жёлтый p — по теории p = nkT (датчик убран), T — теория.
+  const gauge = (name, v, v1, v2, unit, color, slot) => {
+    const cx = w - (44 + slot * 94) * devicePixelRatio,  // центр чипа
+          gy0 = (h - 102) * devicePixelRatio,            // верх столбика
+          gh = 86 * devicePixelRatio, gwd = 12 * devicePixelRatio,
+          gx = cx - gwd / 2;
+    // чип-подложка под столбик с подписью: компактный «прибор» читается
+    // поверх сцены (за ним ничего важного — полоса под коробкой пуста)
+    ctx.fillStyle = "rgba(12,16,32,0.82)";
+    ctx.strokeStyle = "#2c3752";
+    ctx.lineWidth = 1 * devicePixelRatio;
+    ctx.beginPath();
+    ctx.roundRect(cx - 39 * devicePixelRatio,
+                  gy0 - 32 * devicePixelRatio,
+                  78 * devicePixelRatio, gh + 38 * devicePixelRatio,
+                  6 * devicePixelRatio);
+    ctx.fill(); ctx.stroke();
+    ctx.strokeStyle = "#6b7690";
+    ctx.lineWidth = 1.5 * devicePixelRatio;
+    ctx.strokeRect(gx, gy0, gwd, gh);
+    const frac = Math.min(1, Math.max(0, (v - v1) / (v2 - v1)));
+    ctx.fillStyle = color;
+    ctx.fillRect(gx + 2.5 * devicePixelRatio,
+                 gy0 + gh * (1 - frac) + 2.5 * devicePixelRatio,
+                 gwd - 5 * devicePixelRatio,
+                 gh * frac - 5 * devicePixelRatio);
+    // подпись — НАПРЯМУЮ fillText по центру чипа: placeLabel — движок
+    // с кандидатами и прилипанием (для векторных подписей сцены), он
+    // СДВИГАЕТ приборную подпись с места; прибор — не сцена, коллизии
+    // не нужны: точная центровка в чипе
+    ctx.font = `600 ${12 * devicePixelRatio}px system-ui`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "alphabetic";
+    ctx.fillStyle = color;
+    ctx.fillText(`${name} = ${Math.abs(v) >= 100 ? v.toFixed(0)
+                : v.toFixed(1)} ${unit}`,
+                cx, gy0 - 12 * devicePixelRatio);
+  };
+  // диапазон канала по ВСЕЙ серии + поля: за показ столбик проезжает
+  // почти весь ход — изменение видно, как у барометра
+  const chRange = i => {
+    let m = 1e18, M = -1e18;
+    for (const f of scene.frameVals || []) {
+      const v = +f[i] || 0;
+      if (v < m) m = v;
+      if (v > M) M = v;
+    }
+    const pad = (M - m) || 1;
+    return [m - pad * 0.12, M + pad * 0.08];
+  };
+  if (scene.id === "gas_temperature")
+    gauge("T", val(2), hud.T1, hud.T2, "К", "#ff7b72", 0);
+  if (scene.id === "gas_isotherm") {
+    gauge("p", val(0), ...chRange(0), "Па", "#ffd166", 0);
+    gauge("V", val(1), ...chRange(1), "м³", "#69db7c", 1);
+  }
+  if (scene.id === "gas_isobar") {
+    gauge("V", val(0), ...chRange(0), "м³", "#69db7c", 0);
+    gauge("T", val(1), ...chRange(1), "К", "#ff7b72", 1);
+  }
+  if (scene.id === "gas_isochor") {
+    gauge("p", val(1), ...chRange(1), "Па", "#ffd166", 0);
+    gauge("T", val(2), ...chRange(2), "К", "#ff7b72", 1);
+  }
+
+  // Подписи (пиксельные, левый верх ПОД HUD — как у энергосцен)
+  const capTop = (text, row) => {
+    ctx.font = `600 ${12 * devicePixelRatio}px system-ui`;
+    ctx.textAlign = "left"; ctx.textBaseline = "top";
+    ctx.fillStyle = "#aeb8cc";
+    ctx.fillText(text, 10 * devicePixelRatio,
+                 (58 + row * 16) * devicePixelRatio);
+  };
+  if (scene.id === "gas_pressure") {
+    capTop(`ударов: ${Math.round(val(3))} · удар — импульс 2m₀|vx|`, 0);
+    capTop(`p = F̄/S = ΣΔp/(S·Δt): p_изм = ${val(0).toFixed(1)} Па · ` +
+           `p = nkT = ${val(1).toFixed(1)} Па`, 1);
+  } else if (scene.id === "gas_mkt_eq") {
+    capTop(`разгон v_кв: ${hud.v1} → ${hud.v2} м/с (линейно) → ` +
+           `⟨v²⟩ ×${(hud.v2 * hud.v2 / (hud.v1 * hud.v1)).toFixed(1)}`, 0);
+    capTop(`p = (1/3)m₀n⟨v²⟩ = ${val(1).toFixed(1)} Па · измерение: ` +
+           `${val(0).toFixed(1)} Па`, 1);
+  } else if (scene.id === "gas_temperature") {
+    const vKv = Math.sqrt(3 * hud.k * val(2) / hud.m0);
+    capTop(`нагрев: T = ${val(2).toFixed(0)} К · v_кв = √(3kT/m₀) = ` +
+           `${vKv.toFixed(1)} м/с (∝√T)`, 0);
+    capTop(`⟨E⟩ = (3/2)kT = ${(1.5 * hud.k * val(2)).toFixed(2)} Дж · ` +
+           `p = nkT = ${val(1).toFixed(1)} Па (∝T)`, 1);
+  } else if (scene.id === "gas_isotherm") {
+    capTop(`V = ${val(1).toFixed(1)} м³ · p = NkT/V = ${val(0).toFixed(1)}` +
+           ` Па · n = ${(hud.N / val(1)).toFixed(1)} 1/м³`, 0);
+    capTop(`pV = ${(val(0) * val(1)).toFixed(0)} Па·м³ = const — ` +
+           `Бойль–Мариотт (T = ${hud.T} К = const)`, 1);
+  } else if (scene.id === "gas_isobar") {
+    capTop(`T = ${val(1).toFixed(0)} К · V = NkT/p = ${val(0).toFixed(1)}` +
+           ` м³ — поршень поднимается`, 0);
+    capTop(`V/T = ${(val(0) / val(1)).toFixed(4)} м³/К = const · ` +
+           `p = ${hud.p} Па = const — Гей-Люссак`, 1);
+  } else if (scene.id === "gas_isochor") {
+    const vKv = Math.sqrt(3 * hud.k * val(2) / hud.m0);
+    capTop(`нагрев: T = ${val(2).toFixed(0)} К · v_кв = ${vKv.toFixed(1)}` +
+           ` м/с — бьют сильнее и чаще`, 0);
+    capTop(`p = nkT = ${val(1).toFixed(1)} Па (∝T) — растёт линейно · ` +
+           `p/T = const`, 1);
+  } else if (scene.id === "gas_dalton") {
+    capTop(`p₁ = ${val(0).toFixed(1)} Па + p₂ = ${val(1).toFixed(1)} Па = ` +
+           `${(val(0) + val(1)).toFixed(1)} Па (измерение)`, 0);
+    capTop(`p = p₁ + p₂ = ${val(2).toFixed(1)} Па — стенке всё равно, ` +
+           `какая молекула бьёт (Дальтон)`, 1);
+  }
+}
+
+// ---------- МКТ газа: панель — измерение и кривые состояния ----------
+// Жёсткие сцены: p_изм по окну 1 с (флуктуирует!) против теории;
+// поршневые — ОТНОШЕНИЯ (p/p₁, V/V₁, T/T₁ и их произведение/отношение —
+// прямая const): законы читаются как «кривые расходятся, константа
+// ровная». Дальтон: парциальные и сумма.
+// ---------- МКТ: изопроцессы — диаграммы состояния, как в теории ----------
+// Изотерма: ГИПЕРБОЛА p(V) (Бойль–Мариотт); изохора: ПРЯМАЯ p(T) из
+// абсолютного нуля (Шарль); изобара: ПРЯМАЯ V(T) из нуля (Гей-Люссак).
+// На осях — только МЕНЯЮЩИЕСЯ величины (постоянная процесса на графике
+// не нужна): пунктир — теория, сплошная — путь состояния, белая точка —
+// текущий кадр.
+const PHASE_CFG = {
+  gas_isotherm: { xi: 1, yi: 0, xn: "V", yn: "p", xl: "V, м³",
+                  yl: "p, Па", tl: "p = NkT/V (теория)" },
+  gas_isobar:   { xi: 1, yi: 0, xn: "T", yn: "V", xl: "T, К",
+                  yl: "V, м³", tl: "V = NkT/p (теория)" },
+  gas_isochor:  { xi: 2, yi: 1, xn: "T", yn: "p", xl: "T, К",
+                  yl: "p, Па", tl: "p = nkT (теория)" },
+};
+function drawIsoPanel(scene, cfg, hud, ch, w, h) {
+  const n = scene.frames.length,
+        kk = Math.min(n - 1, Math.round(state.frame));
+  const px = ch(cfg.xi), py = ch(cfg.yi);
+  const xa = Math.max(...px) * 1.06, ya = Math.max(...py) * 1.18;
+  const mL = 40 * devicePixelRatio, mB = 16 * devicePixelRatio,
+        mT = 6 * devicePixelRatio, mR = 8 * devicePixelRatio;
+  const pw = w - mL - mR, ph = h - mT - mB;
+  const X = v => mL + v / xa * pw, Y = v => mT + ph - v / ya * ph;
+  // теория из параметров сцены: p = NkT/V | V = NkT/p | p = nkT
+  const N = hud.N || 0, k = hud.k || 0;
+  const tf = cfg.xn === "V" ? (V => N * k * (hud.T || 0) / V)
+           : cfg.yn === "V" ? (T => N * k * T / (hud.p || 1))
+           : (T => N * k * T / (hud.V || 1));
+  ectx.save();
+  ectx.beginPath();
+  ectx.rect(mL, mT, pw, ph);
+  ectx.clip();
+  ectx.strokeStyle = "rgba(139,150,179,0.95)";
+  ectx.lineWidth = 1.6 * devicePixelRatio;
+  ectx.setLineDash([5, 4]);
+  ectx.beginPath();
+  // изотерма стартует не от V = 0 (гипербола уходит в бесконечность —
+  // обрезается рамкой), прямые — из абсолютного нуля
+  const x0 = cfg.xn === "V" ? xa * 0.02 : 0;
+  for (let q = 0; q <= 160; q++) {
+    const xv = x0 + (xa - x0) * q / 160;
+    q ? ectx.lineTo(X(xv), Y(tf(xv))) : ectx.moveTo(X(xv), Y(tf(xv)));
+  }
+  ectx.stroke();
+  ectx.setLineDash([]);
+  // путь состояния (до текущего кадра) — сплошная
+  ectx.strokeStyle = "#5aa8e8";
+  ectx.lineWidth = 2 * devicePixelRatio;
+  ectx.beginPath();
+  for (let q = 0; q <= kk; q++)
+    q ? ectx.lineTo(X(px[q]), Y(py[q])) : ectx.moveTo(X(px[q]), Y(py[q]));
+  ectx.stroke();
+  ectx.restore();
+  // текущая точка — белое ядро в синем кольце
+  ectx.fillStyle = "#e8f1ff";
+  ectx.strokeStyle = "#5aa8e8";
+  ectx.lineWidth = 2 * devicePixelRatio;
+  ectx.beginPath();
+  ectx.arc(X(px[kk]), Y(py[kk]), 3.5 * devicePixelRatio, 0, Math.PI * 2);
+  ectx.fill(); ectx.stroke();
+  ectx.strokeStyle = "rgba(139,150,179,0.45)";
+  ectx.lineWidth = 1;
+  ectx.strokeRect(mL, mT, pw, ph);
+  // «красивые» деления 1-2-5; оси — из нуля (как в теории)
+  const tick = max => {
+    const raw = max / 4, pw2 = Math.pow(10, Math.floor(Math.log10(raw || 1)));
+    let st = pw2 * 10;
+    for (const m of [1, 2, 5, 10]) if (pw2 * m >= raw) { st = pw2 * m; break; }
+    return st;
+  };
+  const fmt = v => v >= 100 ? v.toFixed(0) : +v.toFixed(2) + "";
+  ectx.font = `${10 * devicePixelRatio}px system-ui`;
+  ectx.fillStyle = "rgba(139,150,179,0.9)";
+  ectx.textAlign = "right"; ectx.textBaseline = "middle";
+  const stepY = tick(ya);
+  for (let v = stepY; v <= ya + 1e-9; v += stepY) {  // 0 у Y — не пишем
+    const y = Y(v);                                    // (угол: «0» оси X)
+    if (y < mT - 1 || y > mT + ph + 1) continue;
+    ectx.fillText(fmt(v), mL - 4 * devicePixelRatio, y);
+  }
+  ectx.textAlign = "center"; ectx.textBaseline = "top";
+  const stepX = tick(xa);
+  for (let v = 0; v <= xa + 1e-9; v += stepX) {
+    const x = X(v);
+    if (x > w - mR - 14 * devicePixelRatio) continue;
+    ectx.fillText(fmt(v), x, mT + ph + 4 * devicePixelRatio);
+  }
+  // легенда: путь состояния + теория
+  ectx.textAlign = "left"; ectx.textBaseline = "alphabetic";
+  ectx.font = `600 ${10.5 * devicePixelRatio}px system-ui`;
+  const rowY = r => mT + (8 + r * 14) * devicePixelRatio;
+  const leg = [{ c: "#5aa8e8", l: "состояние (модель)" },
+               { c: "rgba(139,150,179,0.95)", l: cfg.tl, dash: true }];
+  leg.forEach((s, r) => {
+    ectx.strokeStyle = s.c;
+    ectx.lineWidth = 2.4 * devicePixelRatio;
+    if (s.dash) ectx.setLineDash([5, 4]);
+    ectx.beginPath();
+    ectx.moveTo(mL + 8 * devicePixelRatio, rowY(r));
+    ectx.lineTo(mL + 20 * devicePixelRatio, rowY(r));
+    ectx.stroke();
+    ectx.setLineDash([]);
+    ectx.fillStyle = s.c;
+    ectx.fillText(s.l, mL + 23 * devicePixelRatio,
+                  rowY(r) + 3.5 * devicePixelRatio);
+  });
+  ectx.fillStyle = "rgba(139,150,179,0.9)";
+  ectx.textAlign = "right";
+  ectx.font = `${10.5 * devicePixelRatio}px system-ui`;
+  ectx.fillText(cfg.yl, w - 10 * devicePixelRatio,
+                rowY(leg.length) + 14 * devicePixelRatio);
+  ectx.fillText(cfg.xl, w - 10 * devicePixelRatio, h - 4 * devicePixelRatio);
+  const f2 = v => Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(2);
+  $("einfo").innerHTML =
+    `<span style="color:#5aa8e8">— состояние</span><br>` +
+    `${cfg.xn} = ${f2(px[kk])}<br>${cfg.yn} = ${f2(py[kk])}<br>` +
+    `t = ${scene.frames[kk][0].toFixed(2)} с`;
+}
+
+function drawMktPanel(scene, w, h) {
+  const n = scene.frames.length;
+  if (n < 2) return;
+  const fr = scene.frames;
+  const hud = (scene.hydro && scene.hydro.hud) || scene.hud || {};
+  const vals = scene.frameVals || [];
+  const ch = i => vals.map(v => (v && v[i] !== undefined) ? v[i] : 0);
+  // Изопроцессы — ДИАГРАММЫ СОСТОЯНИЯ (как в теории), не временные ряды
+  const phase = PHASE_CFG[scene.id];
+  if (phase) return drawIsoPanel(scene, phase, hud, ch, w, h);
+  let series = [], units = "p, Па";
+  if (scene.id === "gas_pressure") {
+    series = [
+      { arr: ch(0), color: "#5aa8e8", lbl: "p_изм" },
+      { arr: ch(2), color: "#7ce38b", lbl: "p_средн" },
+      { arr: ch(1), color: "#ffd166", lbl: "p = nkT", dash: true },
+    ];
+    units = "p, Па (окно 1 с)";
+  } else if (scene.id === "gas_mkt_eq") {
+    series = [
+      { arr: ch(0), color: "#5aa8e8", lbl: "p_изм" },
+      { arr: ch(1), color: "#ffd166", lbl: "(1/3)m₀n⟨v²⟩", dash: true },
+    ];
+  } else if (scene.id === "gas_temperature") {
+    series = [
+      { arr: ch(0), color: "#5aa8e8", lbl: "p_изм" },
+      { arr: ch(1), color: "#ffd166", lbl: "p = nkT", dash: true },
+    ];
+  } else if (scene.id === "gas_dalton") {
+    series = [
+      { arr: ch(0), color: "#5aa8e8", lbl: "p₁" },
+      { arr: ch(1), color: "#ffb347", lbl: "p₂" },
+      { arr: ch(2), color: "#e8f1ff", lbl: "p₁+p₂", dash: true },
+    ];
+    units = "p, Па (окно 1 с)";
+  } else return;
+
+  const mL = 40 * devicePixelRatio, mB = 16 * devicePixelRatio,
+        mT = 6 * devicePixelRatio, mR = 8 * devicePixelRatio;
+  const pw = w - mL - mR, ph = h - mT - mB;
+  const X = k => mL + k / (n - 1) * pw;
+  let lo = Infinity, hi = -Infinity;
+  for (const s of series)
+    for (const v of s.arr) { if (v < lo) lo = v; if (v > hi) hi = v; }
+  if (!isFinite(lo)) return;
+  if (hi - lo < 1e-9) { lo -= 0.5; hi += 0.5; }
+  const pad = (hi - lo) * 0.12; lo -= pad; hi += pad;
+  const Y = v => mT + ph - (v - lo) / (hi - lo) * ph;
+  if (lo < 0 && hi > 0) {              // нулевая ось (отношения ≠ знака)
+    ectx.strokeStyle = "rgba(139,150,179,0.6)";
+    ectx.lineWidth = 1 * devicePixelRatio;
+    ectx.beginPath();
+    ectx.moveTo(mL, Y(0)); ectx.lineTo(w - mR, Y(0)); ectx.stroke();
+  }
+  for (const s of series) {
+    ectx.strokeStyle = s.color;
+    ectx.lineWidth = 1.6 * devicePixelRatio;
+    if (s.dash) ectx.setLineDash([5, 4]);
+    ectx.beginPath();
+    s.arr.forEach((v, k) => {
+      const x = X(k), y = Y(v);
+      k ? ectx.lineTo(x, y) : ectx.moveTo(x, y);
+    });
+    ectx.stroke();
+    ectx.setLineDash([]);
+  }
+  // деления слева — «красивые» 1-2-5 (как у панели работ)
+  const raw = (hi - lo) / 4, pow = Math.pow(10, Math.floor(Math.log10(raw)));
+  let step = pow * 10;
+  for (const m of [1, 2, 5, 10]) if (pow * m >= raw) { step = pow * m; break; }
+  ectx.font = `${10 * devicePixelRatio}px system-ui`;
+  ectx.fillStyle = "rgba(139,150,179,0.9)";
+  ectx.textAlign = "right"; ectx.textBaseline = "middle";
+  for (let v = Math.ceil(lo / step) * step; v <= hi + step * 1e-6; v += step) {
+    const y = Y(v);
+    if (y < mT || y > mT + ph) continue;
+    ectx.fillText(Math.abs(v) >= 100 ? v.toFixed(0) : +v.toFixed(2) + "",
+                  mL - 4 * devicePixelRatio, y);
+  }
+  ectx.strokeStyle = "rgba(139,150,179,0.45)";
+  ectx.lineWidth = 1;
+  ectx.strokeRect(mL, mT, pw, ph);
+  const axEnd = fr[n - 1][0];
+  ectx.textAlign = "center"; ectx.textBaseline = "top";
+  const rawX = axEnd / 4, powX = Math.pow(10,
+                        Math.floor(Math.log10(rawX || 1)));
+  let stepX = powX * 10;
+  for (const m of [1, 2, 5, 10]) if (powX * m >= rawX) { stepX = powX * m; break; }
+  for (let xv = 0; xv <= axEnd + stepX * 1e-6; xv += stepX) {
+    const x = mL + xv / axEnd * pw;
+    // последняя метка (у правого края) обрезалась о край панели —
+    // отступ на полширины подписи (VLM-ревью)
+    if (x > w - mR - 14 * devicePixelRatio) continue;
+    ectx.fillText(+xv.toFixed(2) + "", x, mT + ph + 4 * devicePixelRatio);
+  }
+  // легенда (с переносом строк) + единицы + маркер текущего кадра
+  ectx.textAlign = "left"; ectx.textBaseline = "alphabetic";
+  ectx.font = `600 ${10.5 * devicePixelRatio}px system-ui`;
+  const rowStep = 14 * devicePixelRatio;
+  const rowY = r => mT + (8 + r * rowStep) * devicePixelRatio;
+  let lx = mL + 8 * devicePixelRatio, row = 0;
+  for (const s of series) {
+    const itemW = (15 + 14 + s.lbl.length * 6.4) * devicePixelRatio;
+    if (lx + itemW > w - 8 * devicePixelRatio && row < 2) {
+      lx = mL + 8 * devicePixelRatio; row++;
+    }
+    ectx.strokeStyle = s.color;
+    ectx.lineWidth = 2.4 * devicePixelRatio;
+    ectx.beginPath();
+    ectx.moveTo(lx, rowY(row));
+    ectx.lineTo(lx + 12 * devicePixelRatio, rowY(row));
+    ectx.stroke();
+    ectx.fillStyle = s.color;
+    ectx.fillText(s.lbl, lx + 15 * devicePixelRatio,
+                  rowY(row) + 3.5 * devicePixelRatio);
+    lx += itemW;
+  }
+  ectx.fillStyle = "rgba(139,150,179,0.9)";
+  ectx.textAlign = "right";
+  ectx.font = `${10.5 * devicePixelRatio}px system-ui`;
+  ectx.fillText(units, w - 4 * devicePixelRatio, rowY(row) + 14 *
+               devicePixelRatio);
+  ectx.fillText("t, с", w - 4 * devicePixelRatio, h - 2 * devicePixelRatio);
+  const kx = X(Math.round(state.frame));
+  ectx.strokeStyle = "rgba(91,140,255,0.9)";
+  ectx.lineWidth = 1;
+  ectx.beginPath();
+  ectx.moveTo(kx, mT); ectx.lineTo(kx, mT + ph);
+  ectx.stroke();
+  // текущие значения — секундомер урока
+  const kk = Math.min(n - 1, Math.round(state.frame));
+  $("einfo").innerHTML = series.map(s =>
+    `<span style="color:${s.color}">— ${s.lbl}</span><br>` +
+    `${s.lbl} = ${Math.abs(s.arr[kk]) >= 100 ? s.arr[kk].toFixed(0)
+      : s.arr[kk].toFixed(2)}`
+  ).join("<br>") + `<br>t = ${fr[kk][0].toFixed(2)} с`;
+}
+
 // Заголовок панели графиков — ЧТО именно рисует drawEnergy для этой
 // сцены (моменты, p(h), работы, силы, доли, v и координата): раньше
 // везде висело «Скорость и координата», даже у графиков p(h) и M₁/M₂.
@@ -3998,6 +4484,16 @@ function graphTitle(scene) {
   if (scene.section === "momentum")
     return ["inelastic_collision", "elastic_collision", "impulse_force"]
            .includes(scene.id) ? "Импульс и энергия" : "Импульсы тел";
+  if (scene.section === "mkt")
+    return {
+      gas_pressure:  "Давление рождается ударами",
+      gas_mkt_eq:    "p = (1/3)m₀n⟨v²⟩: измерение",
+      gas_temperature: "p = nkT: нагрев коробки",
+      gas_isotherm:  "Изотерма: pV = const",
+      gas_isobar:    "Изобара: V/T = const",
+      gas_isochor:   "Изохора: p/T = const",
+      gas_dalton:    "Дальтон: p = p₁ + p₂",
+    }[scene.id] || "МКТ газа";
   if (scene.section === "work")
     return {
       work_force:         "Работы сил",
@@ -4058,6 +4554,10 @@ function drawEnergy() {
   // Гидростатика: p(h), уровни, работы пресса, F_A/T, доли погружения
   if (scene.section === "momentum") {
     drawMomentumPanel(scene, w, h);
+    return;
+  }
+  if (scene.section === "mkt") {
+    drawMktPanel(scene, w, h);
     return;
   }
   if (scene.section === "work") {
@@ -4210,6 +4710,8 @@ function selectScene(id) {
 }
 
 // ---------- Цикл воспроизведения ----------
+// (Изопроцессы: приборы-индикаторы p,V / V,T / p,T — столбики на
+// канве, drawMktScene; ползунок-управление убран во всех шаблонах.)
 function tick(ts) {
   requestAnimationFrame(tick);
   if (!state.playing || !state.cur) { state.lastTs = ts; return; }
@@ -4572,8 +5074,22 @@ window.addEventListener("keydown", e => {
   const origSelect = selectScene;
   selectScene = function (id) {
     origSelect(id);
-    $("legend").innerHTML = state.cur.bodies.map(b =>
-      `<div><span class="dot" style="background:${b.color}"></span>${b.label}${b.isStatic ? " (неподв.)" : ""}</div>`
+    // МКТ: молекул десятки — легенда АГРЕГИРУЕТ одинаковые шары
+    // (45 строк «молекула» перекрывали правую часть сцены: датчик,
+    // прибор, поршень — VLM-ревью), прочие тела — как раньше
+    const agg = [];
+    for (const b of state.cur.bodies) {
+      if (b.shape === "ball") {
+        const f = agg.find(a => a.key === b.label + b.color);
+        if (f) f.n++;
+        else agg.push({ key: b.label + b.color, label: b.label,
+                        color: b.color, n: 1 });
+      } else
+        agg.push({ key: null, label: b.label, color: b.color, n: 1,
+                   st: b.isStatic });
+    }
+    $("legend").innerHTML = agg.map(b =>
+      `<div><span class="dot" style="background:${b.color}"></span>${b.label}${b.n > 1 ? " ×" + b.n : ""}${b.st ? " (неподв.)" : ""}</div>`
     ).join("");
     // Кнопка теории видна только когда есть что показать
     $("theoryBtn").style.display = state.cur.theory ? "" : "none";
@@ -4589,6 +5105,7 @@ window.addEventListener("keydown", e => {
                        statics: "Статика", hydro: "Гидростатика",
                        momentum: "Импульс",
                        work: "Работа и энергия",
+                       mkt: "МКТ газа",
                        mechanics: "Механика" };
   const secs = $("sections");
   for (const sec of order) {

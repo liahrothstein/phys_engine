@@ -87,6 +87,19 @@ def pack_scene(data: dict) -> dict:
                 if mi < len(vals):
                     moments[fi * nm + mi] = vals[mi]
 
+    # МКТ: fr[последний] = [p_win, ...] по каталогу frameLabels —
+    # «показания датчика» на каждый кадр (панель и подписи сцен МКТ).
+    frame_labels = data.get("frameLabels", [])
+    nfv = len(frame_labels)
+    framevals = [0.0] * (n * nfv)
+    if nfv:
+        fv_slot = 3 + (1 if nf else 0) + (1 if nm else 0)
+        for fi, fr in enumerate(frames):
+            vals = fr[fv_slot] if len(fr) > fv_slot else []
+            for vi in range(nfv):
+                if vi < len(vals):
+                    framevals[fi * nfv + vi] = vals[vi]
+
     def b64(arr):
         return base64.b64encode(struct.pack(f"<{len(arr)}f", *arr)).decode()
 
@@ -161,6 +174,9 @@ def pack_scene(data: dict) -> dict:
         "E0": data["E0"],
         **({"forces": b64(forces)} if nf else {}),
         **({"moments": b64(moments)} if nm else {}),
+        # МКТ: каталог и значения каналов кадра
+        "frameLabels": frame_labels,
+        **({"frameVals": b64(framevals)} if nfv else {}),
     }
 
 
@@ -181,9 +197,11 @@ function makeScene(raw) {
   const coords = decodeF32(raw.coords);
   const forcesArr = raw.forces ? decodeF32(raw.forces) : null;
   const momentsArr = raw.moments ? decodeF32(raw.moments) : null;
+  const fvArr = raw.frameVals ? decodeF32(raw.frameVals) : null;
   const nb = raw.bodies.length, n = raw.nFrames, nf = (raw.forceVecs || []).length;
   const stride = raw.hasRot ? 5 : 4; // +rot (°, по часовой — плюс)
   const nm = (raw.momentVecs || []).length;
+  const nfv = (raw.frameLabels || []).length;
   // Разворачиваем кадры: [[x,y,vx,vy,rot?]×nb]×n (статичные копируем из
   // кадра 0). Силы — 4-й элемент кадра, моменты (статика) — 5-й.
   const frames = [];
@@ -213,9 +231,17 @@ function makeScene(raw) {
       for (let mi = 0; mi < nm; mi++) mvals.push(momentsArr[fi * nm + mi]);
       frame.push(mvals);
     }
+    if (nfv) {
+      // МКТ: значения каналов кадра — ПОСЛЕДНИЙ слот (после сил/моментов)
+      if (!nf) frame.push([]);
+      if (!nm) frame.push([]);
+      const vvals = [];
+      for (let vi = 0; vi < nfv; vi++) vvals.push(fvArr[fi * nfv + vi]);
+      frame.push(vvals);
+    }
     frames.push(frame);
   }
-  return {
+  const ret = {
     id: raw.id, title: raw.title, section: raw.section, subtitle: raw.subtitle,
     notes: raw.notes, theory: raw.theory, formulas: raw.formulas || [],
     integrator: raw.integrator, fps: raw.fps,
@@ -250,8 +276,13 @@ function makeScene(raw) {
     momentVecs: raw.momentVecs || [],
     hydro: raw.hydro || null, // сосуды/поршни/HUD-числа гидростатики
     hud: raw.hud || null, // HUD-числа прочих разделов (импульс)
+    frameLabels: raw.frameLabels || [], // МКТ: каталог каналов кадра
+    frameVals: null, // заполняется ниже: [кадр][канал]
     bodies: raw.bodies, frames, E0: raw.E0,
   };
+  if (nfv) // МКТ: каналы кадра отдельной матрицей [кадр][канал]
+    ret.frameVals = frames.map(f => f[f.length - 1]);
+  return ret;
 }
 window.PHYS_SCENES = {};
 for (const raw of RAW_SCENES_LIST)

@@ -1769,3 +1769,76 @@ TEST_CASE("КПД наклонной: η = A_пол/A_затр < 1, потери
                                 w.bodies()[0].pos.y - st.y);
     CHECK(s == doctest::Approx(p.L).epsilon(1e-9));
 }
+
+// == МКТ: давление измеряется датчиком стенки и сходится к теории ==
+TEST_CASE("МКТ: p_датчика → nkT, удары дают верное давление") {
+    using namespace phys;
+    scenes::GasPressureParams p; // N=45, T=300 → p = nkT = 6 Па
+    World w;
+    auto meta = scenes::buildGasPressure(w, p);
+    const double dt = meta.dt;
+    const int nSteps = (int)(5.0 / dt); // 5 секунд
+    std::vector<double> fv;
+    for (int k = 0; k <= nSteps; ++k) {
+        const double t = k * dt;
+        if (k % 8 == 0) fv = meta.frameValues(w.bodies(), t);
+        if (k < nSteps) meta.stepHook(w, t);
+    }
+    const double pAvg = fv[2], pTheory = fv[1];
+    // 5 с: ~60 ударов — разброс окна ±25%; накопительное — ±10%.
+    CHECK(pAvg == doctest::Approx(pTheory).epsilon(0.15));
+    // pWin — по окну 1 с: грубее, но в тех же пределах ±35%.
+    CHECK(fv[0] == doctest::Approx(pTheory).epsilon(0.35));
+    // ⟨v²⟩ держится термостатом → теория не плывёт.
+    CHECK(pTheory == doctest::Approx(6.0).epsilon(1e-6));
+}
+
+TEST_CASE("МКТ: изотерма pV = const, изобара V/T = const") {
+    using namespace phys;
+    {   // Бойль–Мариотт: два состояния, p·V = NkT = 48 в обоих
+        scenes::GasIsothermParams p; // V 9 → 4.5 м³, T = 300 К
+        World w;
+        auto meta = scenes::buildGasIsotherm(w, p);
+        const double dt = meta.dt;
+        const int nSteps = (int)(p.duration / dt);
+        const auto at = [&](double tt) {
+            while (true) {
+                const auto fv = meta.frameValues(w.bodies(), tt);
+                if (fv[0] > 0.0) return fv; // после первого удара поршнем
+                meta.stepHook(w, tt); tt += 8 * dt;
+            }
+        };
+        // фаза 1 (t≈0.5 с): p = NkT/V₁, фаза 2 (конец): p = NkT/V₂
+        for (int k = 0; k < (int)(0.5 / dt); ++k) meta.stepHook(w, k * dt);
+        auto fv1 = meta.frameValues(w.bodies(), 0.5);
+        for (int k = (int)(0.5 / dt); k < nSteps; ++k)
+            meta.stepHook(w, k * dt);
+        auto fv2 = meta.frameValues(w.bodies(), p.duration);
+        CHECK(fv1[0] == doctest::Approx(48.0 / 9.0).epsilon(0.01));
+        CHECK(fv1[1] == doctest::Approx(9.0).epsilon(0.01));
+        CHECK(fv2[0] == doctest::Approx(48.0 / 4.5).epsilon(0.01));
+        CHECK(fv2[1] == doctest::Approx(4.5).epsilon(0.01));
+        CHECK(fv1[0] * fv1[1] == doctest::Approx(48.0).epsilon(0.01));
+        CHECK(fv2[0] * fv2[1] == doctest::Approx(48.0).epsilon(0.01));
+        (void)at; // резерв (проверка «после первого удара» не нужна)
+    }
+    {   // Гей-Люссак: V ∝ T (оба ×1.8), V/T = Nk/p = 0.02 = const,
+        // давление равно нагрузке: p = NkT/V = 8 Па в обоих состояниях
+        scenes::GasIsobarParams p; // T 250 → 450 К, p = 8 Па
+        World w;
+        auto meta = scenes::buildGasIsobar(w, p);
+        const double dt = meta.dt;
+        const int nSteps = (int)(p.duration / dt);
+        for (int k = 0; k < (int)(0.5 / dt); ++k) meta.stepHook(w, k * dt);
+        auto fv1 = meta.frameValues(w.bodies(), 0.5);
+        for (int k = (int)(0.5 / dt); k < nSteps; ++k)
+            meta.stepHook(w, k * dt);
+        auto fv2 = meta.frameValues(w.bodies(), p.duration);
+        CHECK(fv1[0] == doctest::Approx(5.0).epsilon(0.01));  // V₁
+        CHECK(fv1[1] == doctest::Approx(250.0).epsilon(0.01)); // T₁
+        CHECK(fv2[0] == doctest::Approx(9.0).epsilon(0.01));  // V₂
+        CHECK(fv2[1] == doctest::Approx(450.0).epsilon(0.01)); // T₂
+        CHECK(fv1[0] / fv1[1] == doctest::Approx(0.02).epsilon(0.01));
+        CHECK(fv2[0] / fv2[1] == doctest::Approx(0.02).epsilon(0.01));
+    }
+}

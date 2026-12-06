@@ -1393,6 +1393,21 @@ bool buildScene(const std::string& id, const std::map<std::string, double>& para
     } else if (id == "efficiency_incline") {
         meta = buildEfficiencyIncline(
             world, makeEfficiencyInclineParams(params));
+    } else if (id == "gas_pressure") {
+        meta = buildGasPressure(world, makeGasPressureParams(params));
+    } else if (id == "gas_mkt_eq") {
+        meta = buildGasMktEq(world, makeGasMktEqParams(params));
+    } else if (id == "gas_temperature") {
+        meta = buildGasTemperature(
+            world, makeGasTemperatureParams(params));
+    } else if (id == "gas_isotherm") {
+        meta = buildGasIsotherm(world, makeGasIsothermParams(params));
+    } else if (id == "gas_isobar") {
+        meta = buildGasIsobar(world, makeGasIsobarParams(params));
+    } else if (id == "gas_isochor") {
+        meta = buildGasIsochor(world, makeGasIsochorParams(params));
+    } else if (id == "gas_dalton") {
+        meta = buildGasDalton(world, makeGasDaltonParams(params));
     } else {
         return false;
     }
