@@ -1185,6 +1185,89 @@ bool buildScene(const std::string& id, const std::map<std::string, double>& para
                 World& world, SceneMeta& meta);
 
 // Все сцены в порядке UI (разделы — sections(), сцены внутри — подряд).
+// ---- Термодинамика (td): всё, что симулируется из конспекта ----
+struct TdCapacityParams {
+    double P = 1000.0;         // мощность каждой горелки, Вт
+    double m = 2.0;            // масса каждого тела, кг
+    double T0 = 20.0;          // начальная температура, °C
+    double duration = 12.0;    // 0 — авто
+};
+struct TdPhasesParams {
+    double m = 0.1;            // масса вещества, кг
+    double P = 25000.0;        // мощность нагревателя, Вт
+    double T0 = -20.0;         // старт: лёд при T0, °C
+    double duration = 0.0;     // 0 — авто (весь ход до пара +20 К)
+};
+struct TdBalanceParams {
+    double m1 = 0.5;           // сталь, кг
+    double T1 = 500.0;         // °C
+    double m2 = 2.0;           // вода, кг
+    double T2 = 20.0;          // °C
+    double duration = 0.0;     // 0 — авто (5τ)
+};
+struct TdMechHeatParams {
+    double v0 = 30.0;          // начальная скорость бруска, м/с
+    double mu = 0.5;           // коэффициент трения
+    double m = 2.0;            // масса бруска, кг
+    double c = 460.0;          // удельная теплоёмкость, Дж/(кг·К)
+    double duration = 0.0;     // 0 — авто (до остановки + 1 с)
+};
+struct TdFirstLawParams {
+    unsigned seed = 0;
+    int N = 40;                // молекул
+    double T1 = 250.0;         // К (V₁ = 4.5 м³, p = const)
+    double T2 = 500.0;         // К
+    double duration = 8.0;
+};
+struct TdAdiabatParams {
+    unsigned seed = 0;
+    int N = 40;
+    double T1 = 300.0;         // стартовая температура, К
+    double W2 = 1.5;           // сжать до ширины, м (с 4)
+    double tc = 2.5;           // время сжатия, с
+    double duration = 0.0;     // 0 — авто (tc + 3.5)
+};
+struct TdCycleParams {
+    unsigned seed = 0;
+    int N = 40;
+    double Ta = 300.0;         // холодная изотерма, К
+    double Tb = 600.0;         // верхняя изохора, К
+    double duration = 0.0;     // 0 — авто (4 фазы по 3 с)
+};
+struct TdSecondParams {
+    unsigned seed = 0;
+    int Nhalf = 36;            // молекул в каждой половине
+    double Th = 500.0;         // горячая половина, К
+    double Tc = 250.0;         // холодная половина, К
+    double duration = 20.0;
+};
+
+TdCapacityParams makeTdCapacityParams(
+    const std::map<std::string, double>& in);
+TdPhasesParams makeTdPhasesParams(
+    const std::map<std::string, double>& in);
+TdBalanceParams makeTdBalanceParams(
+    const std::map<std::string, double>& in);
+TdMechHeatParams makeTdMechHeatParams(
+    const std::map<std::string, double>& in);
+TdFirstLawParams makeTdFirstLawParams(
+    const std::map<std::string, double>& in);
+TdAdiabatParams makeTdAdiabatParams(
+    const std::map<std::string, double>& in);
+TdCycleParams makeTdCycleParams(
+    const std::map<std::string, double>& in);
+TdSecondParams makeTdSecondParams(
+    const std::map<std::string, double>& in);
+
+SceneMeta buildTdCapacity(World& w, const TdCapacityParams& p = {});
+SceneMeta buildTdPhases(World& w, const TdPhasesParams& p = {});
+SceneMeta buildTdBalance(World& w, const TdBalanceParams& p = {});
+SceneMeta buildTdMechHeat(World& w, const TdMechHeatParams& p = {});
+SceneMeta buildTdFirstLaw(World& w, const TdFirstLawParams& p = {});
+SceneMeta buildTdAdiabat(World& w, const TdAdiabatParams& p = {});
+SceneMeta buildTdCycle(World& w, const TdCycleParams& p = {});
+SceneMeta buildTdSecond(World& w, const TdSecondParams& p = {});
+
 inline std::vector<std::string> sceneIds() {
     return {
         // Кинематика
@@ -1212,6 +1295,9 @@ inline std::vector<std::string> sceneIds() {
         // МКТ газа
         "gas_pressure", "gas_mkt_eq", "gas_temperature", "gas_isotherm",
         "gas_isobar", "gas_isochor", "gas_dalton",
+        // Термодинамика
+        "td_capacity", "td_phases", "td_balance", "td_mech_heat",
+        "td_first_law", "td_adiabat", "td_cycle", "td_second",
         // Механика
         "stars", "oscillator", "ballistics",
     };

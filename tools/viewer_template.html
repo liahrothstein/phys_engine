@@ -1287,6 +1287,8 @@ function draw() {
     hydroOverlays.push(() => drawWorkScene(scene, st, view, w, h));
   if (scene.section === "mkt")
     hydroOverlays.push(() => drawMktScene(scene, st, view, w, h));
+  if (scene.section === "td")
+    hydroOverlays.push(() => drawTdScene(scene, st, view, w, h));
 
   // ---------- Статика: «мебель» сцены (за телами) ----------
   // Криволинейные дорожки (три вида равновесия): параболы + штриховка
@@ -1959,8 +1961,9 @@ function draw() {
         if (scene.showVelocity)
           drawVector(p, v[2], v[3], scene.velColor || "#ffb347",
                      `v = ${vecSign(scene, v[2], v[3])}${speed.toFixed(1)} м/с`, k, 1);
-      } else if (bm.shape !== "cube" && scene.section !== "mkt") {
-        // МКТ: скорость у молекул со сцены УБРАНА (просьба — отвлекает;
+      } else if (bm.shape !== "cube" && scene.section !== "mkt" &&
+                 scene.section !== "td") {
+        // МКТ/Термодинамика: скорость у молекул со сцены УБРАНА (просьба — отвлекает;
         // v_кв и p — в подписях сверху, статистика — на панели)
         ctx.fillStyle = "rgba(221,228,245,0.75)";
         ctx.font = `${10.5 * devicePixelRatio}px system-ui`;
@@ -3994,6 +3997,959 @@ function drawWorkScene(scene, st, view, w, h) {
 }
 
 
+// ---------- Термодинамика: сцены и панель (раздел td) ----
+// ---------- Термодинамика: приборы и сцены (раздел td) ----------
+// Всё, что симулируется из конспекта «Термодинамика»: теплоёмкость,
+// фазовые превращения, тепловой баланс, трение→тепло, первый закон,
+// адиабата, цикл с КПД, второе начало. Тела — декорации «вещества»
+// (или молекулы-шары у газовых сцен), физика — в каналах кадра.
+
+// Термометр: трубка + шкала + «ртуть» (уровень frac ∈ [0,1]).
+// Как настоящий: колба и НИЖНИЙ предел шкалы ВНИЗУ, верхний ВВЕРХУ,
+// ртуть растёт СНИЗУ ВВЕРХ (просьба пользователя — раньше колба
+// висела сверху и столб рос вниз: минимум выходил вверху).
+function tdThermo(x, yTop, yBot, frac, title, color, lo, hi) {
+  const wT = 9 * devicePixelRatio;
+  // yTop/yBot — экранные концы в любом порядке: верх = меньший y
+  const yHi = Math.min(yTop, yBot), yLo = Math.max(yTop, yBot);
+  ctx.strokeStyle = "#8a94a6";
+  ctx.lineWidth = 1.6 * devicePixelRatio;
+  ctx.fillStyle = "rgba(12,16,32,0.72)";
+  ctx.beginPath();
+  ctx.roundRect(x - wT / 2, yHi, wT, yLo - yHi, wT / 2);
+  ctx.fill();
+  ctx.stroke();
+  const f = Math.max(0, Math.min(1, frac));
+  const yT = yHi + wT;                 // ВЕРХ хода ртути
+  const yB = yLo - wT * 0.9;           // низ хода + колба ВНИЗУ
+  const my = yB - f * (yB - yT);       // f=0 → дно, f=1 → верх
+  ctx.fillStyle = color;
+  ctx.fillRect(x - wT * 0.27, my, wT * 0.54, yB - my);
+  ctx.beginPath();
+  ctx.arc(x, yB, wT * 0.5, 0, Math.PI * 2);
+  ctx.fill();
+  // риски шкалы: снизу (lo) вверх (hi) — пределы подписаны по концам
+  ctx.strokeStyle = "rgba(139,150,179,0.75)";
+  ctx.lineWidth = 1 * devicePixelRatio;
+  for (let q = 0; q <= 4; q++) {
+    const yy = yB - q * (yB - yT) / 4;
+    ctx.beginPath();
+    ctx.moveTo(x + wT / 2, yy);
+    ctx.lineTo(x + wT / 2 + 3.5 * devicePixelRatio, yy);
+    ctx.stroke();
+  }
+  ctx.fillStyle = "rgba(200,212,232,0.9)";
+  ctx.font = `600 ${8.5 * devicePixelRatio}px system-ui`;
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  if (lo !== undefined)
+    ctx.fillText(String(lo), x + wT / 2 + 5 * devicePixelRatio, yB);
+  if (hi !== undefined)
+    ctx.fillText(String(hi), x + wT / 2 + 5 * devicePixelRatio, yT);
+  ctx.fillStyle = "rgba(232,241,255,0.95)";
+  ctx.font = `600 ${10.5 * devicePixelRatio}px system-ui`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "alphabetic";
+  ctx.fillText(title, x, yHi - 5 * devicePixelRatio);
+}
+
+// Горелка: тумба + живое пламя (мерцает по t, высота ∝ √P).
+function tdBurner(x, yTop, t, power) {
+  ctx.fillStyle = "#3a4258";
+  ctx.fillRect(x - 17 * devicePixelRatio, yTop,
+               34 * devicePixelRatio, 9 * devicePixelRatio);
+  ctx.strokeStyle = "#2c3752";
+  ctx.lineWidth = 1;
+  ctx.strokeRect(x - 17 * devicePixelRatio, yTop,
+                 34 * devicePixelRatio, 9 * devicePixelRatio);
+  const pk = Math.min(2.2, Math.sqrt((power || 1000) / 1000));
+  const fl = (15 + 7 * Math.sin(t * 11 + x * 0.13)) * devicePixelRatio * pk;
+  const tongues = [[-9, 0.55, "rgba(255,158,61,0.9)"],
+                   [0, 1, "rgba(255,209,102,0.95)"],
+                   [8, 0.7, "rgba(255,123,114,0.9)"]];
+  for (const [dx, sc, col] of tongues) {
+    const fx = x + dx * devicePixelRatio, hF = fl * sc;
+    const g = ctx.createLinearGradient(fx, yTop, fx, yTop - hF);
+    g.addColorStop(0, col);
+    g.addColorStop(1, "rgba(255,240,180,0.0)");
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.moveTo(fx - 5.5 * devicePixelRatio * sc, yTop);
+    ctx.quadraticCurveTo(fx - 1.5 * devicePixelRatio, yTop - hF * 0.62,
+                         fx, yTop - hF);
+    ctx.quadraticCurveTo(fx + 1.5 * devicePixelRatio, yTop - hF * 0.62,
+                         fx + 5.5 * devicePixelRatio * sc, yTop);
+    ctx.closePath();
+    ctx.fill();
+  }
+}
+
+// Прибор-столбик (как в PhET): чип + трубка + ртуть + значение.
+function tdGauge(w, h, name, v, v1, v2, unit, color, slot) {
+  const cx = w - (46 + slot * 96) * devicePixelRatio;
+  const gy0 = (h - 108) * devicePixelRatio, gh = 84 * devicePixelRatio;
+  const gwd = 13 * devicePixelRatio, gx = cx - gwd / 2;
+  ctx.fillStyle = "rgba(12,16,32,0.82)";
+  ctx.strokeStyle = "#2c3752";
+  ctx.lineWidth = 1 * devicePixelRatio;
+  ctx.beginPath();
+  ctx.roundRect(cx - 40 * devicePixelRatio, gy0 - 30 * devicePixelRatio,
+                80 * devicePixelRatio, gh + 36 * devicePixelRatio,
+                8 * devicePixelRatio);
+  ctx.fill();
+  ctx.stroke();
+  const f = Math.max(0, Math.min(1, (v - v1) / ((v2 - v1) || 1)));
+  ctx.fillStyle = "rgba(232,241,255,0.08)";
+  ctx.fillRect(gx, gy0, gwd, gh);
+  ctx.fillStyle = color;
+  ctx.fillRect(gx, gy0 + gh * (1 - f), gwd, gh * f);
+  ctx.strokeStyle = "rgba(139,150,179,0.75)";
+  ctx.lineWidth = 1;
+  ctx.strokeRect(gx, gy0, gwd, gh);
+  ctx.fillStyle = "rgba(232,241,255,0.95)";
+  ctx.font = `600 ${10.5 * devicePixelRatio}px system-ui`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "alphabetic";
+  ctx.fillText(name, cx, gy0 - 16 * devicePixelRatio);
+  ctx.fillText(`${Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(1)} ${unit}`,
+               cx, gy0 - 4 * devicePixelRatio);
+}
+
+function drawTdScene(scene, st, view, w, h) {
+  const hud = (scene.hydro && scene.hydro.hud) || scene.hud || {};
+  const P = (x, y) => project([x, y], view, w, h);
+  const t = st.t;
+  const idx = Math.min(scene.frames.length - 1, Math.floor(state.frame));
+  const fv = (scene.frameVals && scene.frameVals[idx]) || [];
+  const val = i => +fv[i] || 0;
+  const vals = scene.frameVals || [];
+  const ch = i => vals.map(v => (v && v[i] !== undefined) ? v[i] : 0);
+
+  // ---- Теплоёмкость: две горелки, два термометра, одинаковый Q ----
+  if (scene.id === "td_capacity") {
+    const T0 = hud.T0 || 20;
+    const tMax = Math.max(...ch(0)) + 2;
+    for (let k = 0; k < 2; k++) {
+      const b = st.bodies[k], T = val(k);
+      const gy = P(b[0], 0.42)[1];
+      tdBurner(P(b[0], 0)[0], gy, t, hud.P || 1000);
+      const top = P(b[0], 1.55), bot = P(b[0], 2.85);
+      tdThermo(P(b[0], 0)[0], top[1], bot[1],
+               (T - T0) / (tMax - T0),
+               k ? `вода: ${T.toFixed(1)} °C` : `сталь: ${T.toFixed(1)} °C`,
+               k ? "#5aa8e8" : "#ff7b72",
+               Math.round(T0) + "°", Math.round(tMax) + "°");
+    }
+    const q = P(2.35, 0.15);
+    placeLabel(`Q = Pt = ${(val(2) / 1000).toFixed(1)} кДж — каждой поровну`,
+               "#ffd166", q[0], q[1], 0, -1, 11);
+    const cap = P(2.35, 3.1);
+    placeLabel(`вода греется в ${(hud.c_w / hud.c_st).toFixed(1)} раза медленнее: c_в = ${(hud.c_w / 1000).toFixed(1)} кДж/(кг·К) против c_ст = ${hud.c_st}`,
+               "#8cc8ff", cap[0], cap[1], 0, -1, 10.5);
+    return;
+  }
+
+  // ---- Фазовые превращения: кастрюля с веществом + плато ----
+  if (scene.id === "td_phases") {
+    const T = val(0), Q = val(1);
+    // стадия — по ВРЕМЕНИ: 5 стадий поровну (ts из hud), а не по T
+    const ts = hud.ts || 3;
+    const ph = Math.min(4, Math.floor(t / ts));
+    const pw = [hud.P1, hud.P2, hud.P3, hud.P4, hud.P5][ph] || 25000;
+    const L = P(1.55, 1.5), Rr = P(3.25, 1.5),
+          Rb = P(3.25, 0.42), Lb = P(1.55, 0.42);
+    // содержимое по СТАДИИ (кипение = вода с пузырями; пар = жидкости
+    // НЕТ, клубы вырываются наружу — они должны выглядеть по-разному)
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(L[0], L[1], Rr[0] - L[0], Rb[1] - L[1]);
+    ctx.clip();
+    const wV = Rr[0] - L[0], hV = Rb[1] - L[1];
+    if (ph === 0) {              // ЛЁД: сплошная решётка-кристалл
+      ctx.fillStyle = "rgba(168,214,255,0.88)";
+      ctx.fillRect(L[0], L[1], wV, hV);
+      ctx.strokeStyle = "rgba(255,255,255,0.5)";
+      ctx.lineWidth = 1.4 * devicePixelRatio;
+      for (let q = 0; q < 7; q++) {
+        const yy = L[1] + hV * q / 6;
+        ctx.beginPath();
+        ctx.moveTo(L[0] + q * 5 * devicePixelRatio, yy);
+        ctx.lineTo(Rr[0] - q * 5 * devicePixelRatio,
+                   yy + 7 * devicePixelRatio);
+        ctx.stroke();
+      }
+    } else if (ph === 1) {       // ПЛАВЛЕНИЕ: лёд вверху, вода снизу
+      ctx.fillStyle = "rgba(60,130,220,0.75)";
+      ctx.fillRect(L[0], L[1] + hV * 0.5, wV, hV * 0.5);
+      ctx.fillStyle = "rgba(168,214,255,0.88)";
+      ctx.fillRect(L[0], L[1], wV, hV * 0.5);
+      ctx.strokeStyle = "rgba(255,255,255,0.5)";
+      ctx.lineWidth = 1.2 * devicePixelRatio;
+      for (let q = 0; q < 4; q++) {
+        const yy = L[1] + hV * 0.5 * q / 3;
+        ctx.beginPath();
+        ctx.moveTo(L[0] + q * 6 * devicePixelRatio, yy);
+        ctx.lineTo(Rr[0] - q * 6 * devicePixelRatio,
+                   yy + 6 * devicePixelRatio);
+        ctx.stroke();
+      }
+    } else if (ph <= 3) {        // ВОДА (стадия 3 — кипение: пузыри)
+      ctx.fillStyle = "rgba(60,130,220,0.78)";
+      ctx.fillRect(L[0], L[1], wV, hV);
+      if (ph === 3) {
+        for (let q = 0; q < 14; q++) {
+          const bx = L[0] + (0.13 + 0.74 * ((q * 37) % 17) / 17) * wV;
+          const by = Rb[1] - ((t * 60 + q * 53) % 170) / 170 * hV;
+          ctx.fillStyle = "rgba(220,240,255,0.55)";
+          ctx.beginPath();
+          ctx.arc(bx, by, (2.4 + (q % 3)) * devicePixelRatio, 0,
+                  Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    } else {                    // ПАР: жидкости нет — клубы поверх
+      ctx.fillStyle = "rgba(150,165,190,0.14)";
+      ctx.fillRect(L[0], L[1], wV, hV);
+      for (let q = 0; q < 12; q++) {
+        const bx = L[0] + (0.1 + 0.8 * ((q * 29) % 13) / 13) * wV;
+        const by = Rb[1] - ((t * 26 + q * 71) % 220) / 220 * hV;
+        const g = ctx.createRadialGradient(bx, by, 1, bx, by,
+                                           11 * devicePixelRatio);
+        g.addColorStop(0, "rgba(225,235,250,0.5)");
+        g.addColorStop(1, "rgba(225,235,250,0)");
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(bx, by, 11 * devicePixelRatio, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+    // пар ВЫРЫВАЕТСЯ над сосудом (стадия 4): клубы над кромкой
+    if (ph === 4) {
+      for (let q = 0; q < 6; q++) {
+        const bx = P(1.7 + 1.4 * ((q * 31) % 11) / 11, 0)[0];
+        const by = L[1] - ((t * 34 + q * 67) % 150) / 150 *
+                   0.75 * (L[1] - P(1.55, 0.75)[1] + 40);
+        const g = ctx.createRadialGradient(bx, by, 1, bx, by,
+                                           13 * devicePixelRatio);
+        g.addColorStop(0, "rgba(225,235,250,0.42)");
+        g.addColorStop(1, "rgba(225,235,250,0)");
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(bx, by, 13 * devicePixelRatio, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    // стенки сосуда
+    ctx.strokeStyle = "#8a94a6";
+    ctx.lineWidth = 3.5 * devicePixelRatio;
+    ctx.beginPath();
+    ctx.moveTo(Lb[0], Lb[1]); ctx.lineTo(L[0], L[1]);
+    ctx.lineTo(Rr[0], Rr[1]); ctx.lineTo(Rb[0], Rb[1]);
+    ctx.stroke();
+    // горелка под дном: высота пламени ∝ мощности СТАДИИ (при равных
+    // длительностях кипение «ест» в 5.4 раза больше воды — видно по
+    // пламени) + подпись текущей мощности
+    tdBurner(P(2.4, 0)[0], Rb[1] + 3 * devicePixelRatio, t, pw);
+    placeLabel(`P = ${(pw / 1000).toFixed(1)} кВт (${ph + 1}/5)`,
+               "#ffb347", P(2.4, 0.16)[0], P(2.4, 0.16)[1], 0, -1, 11);
+    // термометр справа
+    const top = P(3.65, 0.6), bot = P(3.65, 2.1);
+    tdThermo(P(3.65, 0)[0], top[1], bot[1],
+             (T - (hud.T0 || -20)) / (120 - (hud.T0 || -20)),
+             `T = ${T.toFixed(0)} °C`, "#ff7b72",
+             (hud.T0 != null ? Math.round(hud.T0) : -20) + "°", "120°");
+    // подпись стадии (по номеру — стадии равны по времени)
+    const phLbl = ["лёд: c = 2.1 кДж/(кг·К)",
+                   "ПЛАВЛЕНИЕ: Q = λm — T стоит на 0 °C",
+                   "вода: c = 4.2 кДж/(кг·К)",
+                   "КИПЕНИЕ: Q = Lm — T стоит на 100 °C",
+                   "пар: c = 2.1 кДж/(кг·К) — жидкости больше нет"][ph];
+    placeLabel(phLbl, "#ffd166", P(2.4, 1.75)[0], P(2.4, 1.75)[1],
+               0, -1, 11);
+    placeLabel(`Q = ${(Q / 1000).toFixed(0)} кДж (${ph + 1}/5)`,
+               "#e8f1ff", P(2.4, 2.05)[0], P(2.4, 2.05)[1], 0, -1, 11);
+    return;
+  }
+
+  // ---- Тепловой баланс: калориметр, сталь в воде ----
+  if (scene.id === "td_balance") {
+    // калориметр: двойные стенки + штриховка-изоляция
+    const L = P(1.1, 1.42), Rr = P(3.7, 1.42),
+          Rb = P(3.7, 0.28), Lb = P(1.1, 0.28);
+    ctx.fillStyle = "rgba(60,130,220,0.45)";      // вода
+    ctx.fillRect(L[0], L[1], Rr[0] - L[0], Rb[1] - L[1]);
+    ctx.strokeStyle = "#6b7690";
+    ctx.lineWidth = 3 * devicePixelRatio;
+    ctx.beginPath();
+    ctx.moveTo(Lb[0], Lb[1]); ctx.lineTo(L[0], L[1]);
+    ctx.lineTo(Rr[0], Rr[1]); ctx.lineTo(Rb[0], Rb[1]);
+    ctx.stroke();
+    ctx.strokeStyle = "rgba(139,150,179,0.55)";   // изоляция
+    ctx.lineWidth = 1.2 * devicePixelRatio;
+    for (let q = 0; q < 22; q++) {
+      const xx = L[0] + q * (Rr[0] - L[0]) / 21;
+      ctx.beginPath();
+      ctx.moveTo(xx - 4 * devicePixelRatio, Rb[1] + 4 * devicePixelRatio);
+      ctx.lineTo(xx + 4 * devicePixelRatio, Rb[1] + 11 * devicePixelRatio);
+      ctx.stroke();
+    }
+    placeLabel("калориметр: без потерь", "#8cc8ff",
+               P(2.4, 1.78)[0], P(2.4, 1.78)[1], 0, -1, 10.5);
+    // термометры над телами: сталь (тело 0) и вода (тело 1)
+    const bS = st.bodies[0], bW = st.bodies[1];
+    // У каждого термометра СВОЯ шкала: сталь остывает 500 → 33, вода
+    // греется 20 → 33 — на ОБЩЕЙ шкале движение ртути воды (13 K)
+    // просто не видно (просьба пользователя)
+    const eq = val(2);
+    const sLo = eq - 4, sHi = (hud.T1 || 500) + 4;
+    const wLo = (hud.T2 || 20) - 1.2, wHi = eq + 1.2;
+    const sTop = P(bS[0] - 0.45, 1.6), sBot = P(bS[0] - 0.45, 2.9);
+    tdThermo(P(bS[0] - 0.45, 0)[0], sTop[1], sBot[1],
+             (val(0) - sLo) / (sHi - sLo),
+             `сталь: ${val(0).toFixed(0)} °C`, "#ff7b72",
+             Math.round(sLo) + "°", Math.round(sHi) + "°");
+    const wTop = P(bW[0] + 0.65, 1.75), wBot = P(bW[0] + 0.65, 2.9);
+    tdThermo(P(bW[0] + 0.65, 0)[0], wTop[1], wBot[1],
+             (val(1) - wLo) / (wHi - wLo),
+             `вода: ${val(1).toFixed(1)} °C`, "#5aa8e8",
+             Math.round(wLo) + "°", Math.round(wHi) + "°");
+    const capR = hud.c1 && hud.m1 && hud.c2 && hud.m2 ?
+                Math.round(hud.c2 * hud.m2 / (hud.c1 * hud.m1)) : 37;
+    placeLabel(`T_равн = ${val(2).toFixed(1)} °C — из ΣQ = 0 (шкалы ` +
+               `термометров РАЗНЫЕ: вода меняется в ${capR} раз меньше)`,
+               "#e8f1ff", P(2.4, 3.15)[0], P(2.4, 3.15)[1], 0, -1, 11);
+    return;
+  }
+
+  // ---- Трение: брусок, разметка пути, свечение тепла ----
+  if (scene.id === "td_mech_heat") {
+    const b = st.bodies[0];
+    // земля: линия + штриховка
+    const g0 = P(0, 0), g1 = P((hud.sStop || 90) + 4, 0);
+    ctx.strokeStyle = "#6b7690";
+    ctx.lineWidth = 3 * devicePixelRatio;
+    ctx.beginPath();
+    ctx.moveTo(g0[0], g0[1]); ctx.lineTo(g1[0], g1[1]);
+    ctx.stroke();
+    ctx.strokeStyle = "rgba(107,118,144,0.5)";
+    ctx.lineWidth = 1.2 * devicePixelRatio;
+    for (let x = 0; x < (hud.sStop || 90) + 4; x += 4) {
+      const p = P(x, 0);
+      ctx.beginPath();
+      ctx.moveTo(p[0], p[1]);
+      ctx.lineTo(p[0] - 8 * devicePixelRatio, p[1] + 9 * devicePixelRatio);
+      ctx.stroke();
+    }
+    // метки пути каждые 20 м
+    ctx.fillStyle = "rgba(139,150,179,0.9)";
+    ctx.font = `${10 * devicePixelRatio}px system-ui`;
+    ctx.textAlign = "center";
+    for (let x = 0; x <= (hud.sStop || 90); x += 20) {
+      const p = P(x, 0);
+      ctx.fillRect(p[0] - 1, p[1] + 12 * devicePixelRatio,
+                   2, 6 * devicePixelRatio);
+      ctx.fillText(x + " м", p[0], p[1] + 30 * devicePixelRatio);
+    }
+    // стоп-линия: тормозной путь
+    const sp = P(hud.sStop || 0, 0);
+    ctx.strokeStyle = "#ffd166";
+    ctx.lineWidth = 2 * devicePixelRatio;
+    ctx.setLineDash([6, 4]);
+    ctx.beginPath();
+    ctx.moveTo(sp[0], sp[1] - 40 * devicePixelRatio);
+    ctx.lineTo(sp[0], sp[1]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    placeLabel(`s_торм = v₀²/(2μg) = ${(hud.sStop || 0).toFixed(0)} м`,
+               "#ffd166", sp[0], sp[1] - 46 * devicePixelRatio, 0, -1, 11);
+    // свечение тепла под бруском ∝ Q
+    const qf = Math.min(1, val(1) / (hud.Q || 900));
+    const bp = P(b[0], b[1] - 0.4);
+    const gg = ctx.createRadialGradient(bp[0], bp[1], 2, bp[0], bp[1],
+                                        (30 + 50 * qf) * devicePixelRatio);
+    gg.addColorStop(0, `rgba(255,140,60,${0.55 * qf})`);
+    gg.addColorStop(1, "rgba(255,140,60,0)");
+    ctx.fillStyle = gg;
+    ctx.beginPath();
+    ctx.arc(bp[0], bp[1], (30 + 50 * qf) * devicePixelRatio, 0,
+            Math.PI * 2);
+    ctx.fill();
+    // стрелка скорости над бруском
+    const v = b[2];
+    if (Math.abs(v) > 0.3) {
+      const a0 = P(b[0], b[1] + 1.05), a1 = [a0[0] + v * 9 * devicePixelRatio, a0[1]];
+      ctx.strokeStyle = "#7ce38b";
+      ctx.lineWidth = 3 * devicePixelRatio;
+      ctx.beginPath();
+      ctx.moveTo(a0[0], a0[1]); ctx.lineTo(a1[0], a1[1]);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(a1[0] + 8 * devicePixelRatio, a1[1]);
+      ctx.lineTo(a1[0] - 2 * devicePixelRatio, a1[1] - 5 * devicePixelRatio);
+      ctx.lineTo(a1[0] - 2 * devicePixelRatio, a1[1] + 5 * devicePixelRatio);
+      ctx.closePath();
+      ctx.fillStyle = "#7ce38b";
+      ctx.fill();
+      placeLabel(`v = ${v.toFixed(1)} м/с`, "#7ce38b",
+                 (a0[0] + a1[0]) / 2, a0[1] - 14 * devicePixelRatio,
+                 0, -1, 11);
+    }
+    placeLabel(`Q = μmg·s = ${val(1).toFixed(0)} Дж → ΔT = ${(val(2) - 20).toFixed(2)} K`,
+               "#ffb347", P(b[0] + 8, b[1] + 2.15)[0],
+               P(b[0] + 8, b[1] + 2.15)[1], 0, -1, 11);
+    return;
+  }
+
+  // ---- Газовые сцены: коробка + поршень + нагрев/изоляция ----
+  if (["td_first_law", "td_adiabat", "td_cycle"].includes(scene.id)) {
+    const H = hud.H || 2.25;
+    const Vi = scene.id === "td_first_law" ? 4 :
+               scene.id === "td_adiabat" ? 1 : 1;
+    const wallX = val(Vi) / (H * 1);
+    const bx0 = P(0, 0), bx1 = P(wallX, 0),
+          bx2 = P(wallX, H), bx3 = P(0, H);
+    // изоляция у адиабаты: штриховка снаружи
+    if (scene.id === "td_adiabat") {
+      ctx.strokeStyle = "rgba(255,209,102,0.75)";
+      ctx.lineWidth = 1.4 * devicePixelRatio;
+      const hatch = (x0, y0, x1, y1, nx, ny) => {
+        for (let q = 0; q < 16; q++) {
+          const f = q / 15;
+          ctx.beginPath();
+          ctx.moveTo(x0 + (x1 - x0) * f, y0 + (y1 - y0) * f);
+          ctx.lineTo(x0 + (x1 - x0) * f - nx * 9 * devicePixelRatio,
+                     y0 + (y1 - y0) * f + ny * 9 * devicePixelRatio);
+          ctx.stroke();
+        }
+      };
+      hatch(bx0[0], bx0[1], bx3[0], bx3[1], -1, 0);   // левая
+      hatch(bx0[0], bx0[1], bx1[0], bx1[1], 0, 1);    // пол
+      hatch(bx3[0], bx3[1], bx2[0], bx2[1], 0, 1);     // потолок
+      placeLabel("Q = 0: стенки изолированы", "#ffd166",
+                 P(wallX / 2, H + 0.18)[0], P(wallX / 2, H + 0.18)[1],
+                 0, -1, 11);
+    }
+    // коробка
+    ctx.strokeStyle = "#6b7690";
+    ctx.lineWidth = 3.5 * devicePixelRatio;
+    ctx.beginPath();
+    ctx.moveTo(bx0[0], bx0[1]); ctx.lineTo(bx1[0], bx1[1]);
+    ctx.lineTo(bx2[0], bx2[1]); ctx.lineTo(bx3[0], bx3[1]);
+    ctx.closePath();
+    ctx.stroke();
+    // поршень: тарелка + шток вверх; first_law — груз на штоке
+    ctx.strokeStyle = "#8a94a6";
+    ctx.lineWidth = 11 * devicePixelRatio;
+    ctx.beginPath();
+    ctx.moveTo(bx1[0], bx1[1]); ctx.lineTo(bx2[0], bx2[1]);
+    ctx.stroke();
+    ctx.lineWidth = 5 * devicePixelRatio;
+    ctx.beginPath();
+    ctx.moveTo(bx2[0], H / 2); ctx.lineTo(bx2[0], bx2[1]);
+    ctx.stroke();
+    if (scene.id === "td_first_law") {
+      const up = P(wallX, H + 0.42);
+      const g = 22 * devicePixelRatio, gw = g * 1.7;
+      ctx.fillStyle = "rgba(138,148,166,0.4)";
+      ctx.fillRect(up[0] - gw / 2, up[1] - g, gw, g);
+      ctx.strokeStyle = "#8a94a6";
+      ctx.lineWidth = 3 * devicePixelRatio;
+      ctx.strokeRect(up[0] - gw / 2, up[1] - g, gw, g);
+      placeLabel("груз: p = const", "#8cc8ff", up[0] - 34 * devicePixelRatio,
+                 up[1] - g / 2, 0, -1, 10.5);
+    }
+    // нагреватель/холодильник под коробкой
+    if (scene.id === "td_first_law") {
+      tdBurner(P(wallX / 2, 0)[0], bx0[1] + 3 * devicePixelRatio, t,
+               20000);
+      placeLabel("нагрев: Q = ΔU + A", "#ffd166",
+                 P(wallX / 2, -0.26)[0], P(wallX / 2, -0.26)[1],
+                 0, -1, 11);
+    } else if (scene.id === "td_cycle") {
+      const half = t < (scene.frames[scene.frames.length - 1][0] / 2);
+      const cx = P(wallX / 2, 0)[0];
+      if (half) tdBurner(cx, bx0[1] + 3 * devicePixelRatio, t, 20000);
+      else {
+        // ХОЛОДИЛЬНИК: широкая «ледяная» полоса под всей коробкой
+        ctx.fillStyle = "rgba(90,168,232,0.45)";
+        ctx.fillRect(bx0[0], bx0[1] + 3 * devicePixelRatio,
+                     bx1[0] - bx0[0], 9 * devicePixelRatio);
+        ctx.strokeStyle = "rgba(140,200,255,0.8)";
+        ctx.lineWidth = 1.2 * devicePixelRatio;
+        for (let q = 0; q < 9; q++) {
+          const fx = bx0[0] + (bx1[0] - bx0[0]) * q / 8;
+          ctx.beginPath();
+          ctx.moveTo(fx, bx0[1] + 12 * devicePixelRatio);
+          ctx.lineTo(fx + 6 * devicePixelRatio, bx0[1] + 4 * devicePixelRatio);
+          ctx.stroke();
+        }
+      }
+      placeLabel(half ? "НАГРЕВАТЕЛЬ: Q₁ подводится" :
+                        "ХОЛОДИЛЬНИК: Q₂ отводится",
+                 half ? "#ff7b72" : "#5aa8e8",
+                 P(wallX / 2, -0.5)[0], P(wallX / 2, -0.5)[1],
+                 0, -1, 11);
+    }
+    // приборы: T и p
+    const tMin = Math.min(...ch(scene.id === "td_first_law" ? 5 : 2)),
+          tMax = Math.max(...ch(scene.id === "td_first_law" ? 5 : 2));
+    tdGauge(w, h, "T", val(scene.id === "td_first_law" ? 5 : 2),
+            tMin - (tMax - tMin) * 0.12, tMax + (tMax - tMin) * 0.08,
+            "К", "#ff7b72", 0);
+    if (scene.id === "td_first_law")
+      tdGauge(w, h, "p", hud.p || 8.9, 0, (hud.p || 8.9) * 1.8,
+              "Па", "#ffd166", 1);   // p = const (изобара!)
+    else if (scene.id === "td_cycle")
+      tdGauge(w, h, "p", val(5), hud.pL * 0.5, hud.pH * 1.2,
+              "Па", "#ffd166", 1);   // квазистатическое p (канал p_th)
+    else
+      tdGauge(w, h, "p", val(0), 0, Math.max(...ch(0)) * 1.15,
+              "Па", "#ffd166", 1);   // адиабата: измеренное p
+    return;
+  }
+
+  // ---- Второе начало: перегородка + молекулы, окрашенные по скорости ----
+  if (scene.id === "td_second") {
+    const H = hud.H || 2.25;
+    const Th = hud.Th || 500;
+    const vMax = Math.sqrt(2 * (hud.k || 0.004) * Th / 0.2);
+    // коробка
+    const bx0 = P(0, 0), bx2 = P(4, H), bx3 = P(0, H), bx1 = P(4, 0);
+    ctx.strokeStyle = "#6b7690";
+    ctx.lineWidth = 3.5 * devicePixelRatio;
+    ctx.beginPath();
+    ctx.moveTo(bx0[0], bx0[1]); ctx.lineTo(bx1[0], bx1[1]);
+    ctx.lineTo(bx2[0], bx2[1]); ctx.lineTo(bx3[0], bx3[1]);
+    ctx.closePath();
+    ctx.stroke();
+    // перегородка: НАСТОЯЩАЯ (отражает молекулы до t0, см. stepHook) —
+    // стоит заметно и уходит после t0 (раньше исчезала за 0.4 с)
+    const t0 = hud.t0 || 1.2;
+    if (t < t0 + 0.45) {
+      const al = t < t0 ? 1 : Math.max(0, 1 - (t - t0) / 0.35);
+      const pm = P(2, 0), pt = P(2, H);
+      ctx.strokeStyle = `rgba(255,209,102,${0.95 * al})`;
+      ctx.lineWidth = 10 * devicePixelRatio;
+      ctx.beginPath();
+      ctx.moveTo(pm[0], pm[1]); ctx.lineTo(pt[0], pt[1]);
+      ctx.stroke();
+      ctx.strokeStyle = `rgba(10,14,28,${0.45 * al})`;
+      ctx.lineWidth = 1.6 * devicePixelRatio;
+      for (let yy = 0.18; yy < H; yy += 0.34) {
+        const a0 = P(1.85, yy), a1 = P(2.15, yy + 0.2);
+        ctx.beginPath();
+        ctx.moveTo(a0[0], a0[1]); ctx.lineTo(a1[0], a1[1]);
+        ctx.stroke();
+      }
+      if (al > 0.5)
+        placeLabel("перегородка", "#ffd166", pm[0],
+                   pt[1] - 13 * devicePixelRatio, 0, -1, 11);
+    } else if (t < t0 + 1.4) {
+      placeLabel("перегородку убрали → газы смешиваются", "#ffd166",
+                 P(2, H)[0], P(2, H)[1] - 13 * devicePixelRatio,
+                 0, -1, 11);
+    }
+    // молекулы по скорости: цвет — по ДИАПАЗОНУ сцены [v_хол, v_гор]:
+    // холодные = ЧИСТО синие, горячие = ЧИСТО красные (раньше делили
+    // на v_гор — холодные оставались оранжево-красными, середины
+    // жёлто-оранжевой не было видно)
+    const vMin = Math.sqrt(2 * (hud.k || 0.004) * (hud.Tc || 250) / 0.2);
+    // термопалитра: синий → голубой → жёлтый → оранжевый → красный
+    // (линейная синий↔красная давала в середине СЕРО-ЛИЛОВЫЙ —
+    // «оранжево-жёлтых не было видно», просьба пользователя)
+    const PAL = [[86, 170, 235], [86, 224, 190], [244, 222, 96],
+                 [250, 146, 60], [255, 90, 90]];
+    const palCol = f => {
+      const ff = Math.max(0, Math.min(0.999, f)) * (PAL.length - 1);
+      const ci = Math.floor(ff), cu = PAL[ci], cv = PAL[ci + 1],
+            cf = ff - ci;
+      return `rgb(${Math.round(cu[0] + (cv[0] - cu[0]) * cf)},` +
+             `${Math.round(cu[1] + (cv[1] - cu[1]) * cf)},` +
+             `${Math.round(cu[2] + (cv[2] - cu[2]) * cf)})`;
+    };
+    for (const b of st.bodies) {
+      const v = Math.hypot(b[2], b[3]);
+      const f = Math.max(0, Math.min(1, (v - vMin) / (vMax - vMin)));
+      const p = P(b[0], b[1]);
+      const rM = ((scene.bodies[0] && scene.bodies[0].radius) || 0.05) *
+                 (bx2[0] - bx0[0]) / 4;
+      ctx.fillStyle = palCol(f);
+      ctx.beginPath();
+      ctx.arc(p[0], p[1], rM, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // шкала «скорость → цвет»
+    const lg0 = P(0.2, H + 0.22), lg1 = P(1.5, H + 0.22);
+    const grad = ctx.createLinearGradient(lg0[0], 0, lg1[0], 0);
+    grad.addColorStop(0, "rgb(86,170,235)");
+    grad.addColorStop(0.25, "rgb(86,224,190)");
+    grad.addColorStop(0.5, "rgb(244,222,96)");
+    grad.addColorStop(0.75, "rgb(250,146,60)");
+    grad.addColorStop(1, "rgb(255,90,90)");
+    ctx.fillStyle = grad;
+    ctx.fillRect(lg0[0], lg0[1] - 5 * devicePixelRatio,
+                 lg1[0] - lg0[0], 5 * devicePixelRatio);
+    placeLabel("медленные", "#5aa8e8", lg0[0] - 26 * devicePixelRatio,
+               lg0[1], 0, -1, 9.5);
+    placeLabel("быстрые", "#ff9e9a", lg1[0] + 24 * devicePixelRatio,
+               lg1[1], 0, -1, 9.5);
+    // приборы половин
+    tdGauge(w, h, "T_гор", val(0), hud.Tc || 250, hud.Th || 500,
+            "К", "#ff7b72", 0);
+    tdGauge(w, h, "T_хол", val(1), hud.Tc || 250, hud.Th || 500,
+            "К", "#5aa8e8", 1);
+    return;
+  }
+}
+// ---------- Термодинамика: панель — кривые и диаграммы состояния ----
+// Тепловые сцены — ВРЕМЕННЫЕ ряды (две прямые, лестница фаз, сходя-
+// щиеся экспоненты, зеркальные E_k/Q, три кривые Q = ΔU + A);
+// адиабата — pV с ПУНКТИРОМ изотермы (путь КРУЧЕ — сжатие греет);
+// цикл — pV-прямоугольник с ЗАКРАШЕННОЙ площадью = работе за цикл.
+
+// Диаграмма состояния (pV): пунктир-теория + измеренный путь + точка.
+function drawTdState(scene, hud, ch, w, h, cfg) {
+  const n = scene.frames.length;
+  const kk = Math.min(n - 1, Math.round(state.frame));
+  const px = cfg.xV, py = cfg.yP;
+  const xa = Math.max(...px) * 1.1, ya = Math.max(...py) * 1.18;
+  const mL = 40 * devicePixelRatio, mB = 16 * devicePixelRatio,
+        mT = 6 * devicePixelRatio, mR = 8 * devicePixelRatio;
+  const pw = w - mL - mR, ph = h - mT - mB;
+  const X = v => mL + v / xa * pw, Y = v => mT + ph - v / ya * ph;
+  ectx.save();
+  ectx.beginPath();
+  ectx.rect(mL, mT, pw, ph);
+  ectx.clip();
+  // теория — пунктир (изотерма стартовой T: p = NkT₁/V)
+  ectx.strokeStyle = "rgba(139,150,179,0.95)";
+  ectx.lineWidth = 1.6 * devicePixelRatio;
+  ectx.setLineDash([5, 4]);
+  ectx.beginPath();
+  const x0 = xa * 0.03;
+  for (let q = 0; q <= 160; q++) {
+    const xv = x0 + (xa - x0) * q / 160;
+    const yv = cfg.theory(xv);
+    q ? ectx.lineTo(X(xv), Y(yv)) : ectx.moveTo(X(xv), Y(yv));
+  }
+  ectx.stroke();
+  ectx.setLineDash([]);
+  // измеренный путь (до текущего кадра)
+  ectx.strokeStyle = "#5aa8e8";
+  ectx.lineWidth = 2 * devicePixelRatio;
+  ectx.beginPath();
+  for (let q = 0; q <= kk; q++)
+    q ? ectx.lineTo(X(px[q]), Y(py[q])) : ectx.moveTo(X(px[q]), Y(py[q]));
+  ectx.stroke();
+  ectx.restore();
+  // текущая точка
+  ectx.fillStyle = "#e8f1ff";
+  ectx.strokeStyle = "#5aa8e8";
+  ectx.lineWidth = 2 * devicePixelRatio;
+  ectx.beginPath();
+  ectx.arc(X(px[kk]), Y(py[kk]), 3.5 * devicePixelRatio, 0, Math.PI * 2);
+  ectx.fill();
+  ectx.stroke();
+  ectx.strokeStyle = "rgba(139,150,179,0.45)";
+  ectx.lineWidth = 1;
+  ectx.strokeRect(mL, mT, pw, ph);
+  // деления «1-2-5» из нуля
+  const tick = max => {
+    const raw = max / 4, pw2 = Math.pow(10, Math.floor(Math.log10(raw || 1)));
+    let st = pw2 * 10;
+    for (const m of [1, 2, 5, 10]) if (pw2 * m >= raw) { st = pw2 * m; break; }
+    return st;
+  };
+  ectx.font = `${10 * devicePixelRatio}px system-ui`;
+  ectx.fillStyle = "rgba(139,150,179,0.9)";
+  ectx.textAlign = "right";
+  ectx.textBaseline = "middle";
+  for (let v = 0; v <= ya + 1e-9; v += tick(ya)) {
+    const y = Y(v);
+    if (y < mT - 2 || y > mT + ph + 2) continue;
+    ectx.fillText(v.toFixed(0), mL - 4 * devicePixelRatio, y);
+  }
+  ectx.textAlign = "center";
+  ectx.textBaseline = "top";
+  for (let v = 0; v <= xa + 1e-9; v += tick(xa)) {
+    const x = X(v);
+    if (x > w - mR - 12 * devicePixelRatio) continue;
+    ectx.fillText(v.toFixed(1), x, mT + ph + 4 * devicePixelRatio);
+  }
+  ectx.fillStyle = "rgba(139,150,179,0.9)";
+  ectx.textAlign = "right";
+  ectx.textBaseline = "alphabetic";
+  ectx.fillText(cfg.yl, w - 4 * devicePixelRatio, mT + 8 * devicePixelRatio);
+  ectx.textAlign = "left";
+  ectx.fillText(cfg.xl, mL + 4 * devicePixelRatio, mT + ph - 4 * devicePixelRatio);
+  ectx.textAlign = "left";
+  ectx.font = `600 ${10.5 * devicePixelRatio}px system-ui`;
+  ectx.fillStyle = "rgba(139,150,179,0.95)";
+  ectx.fillText(cfg.tLbl, mL + 8 * devicePixelRatio, mT + 8 * devicePixelRatio);
+}
+
+// Цикл на pV: ПУНКТИР-прямоугольник теории + ЗАЛИВКА площади = A_цикла
+// + измеренный путь газа поверх.
+function drawTdCycle(scene, hud, ch, w, h) {
+  const n = scene.frames.length;
+  const kk = Math.min(n - 1, Math.round(state.frame));
+  // Путь и прямоугольник — по КВАЗИСТАТИЧЕСКОМУ p_th (канал 5):
+  // измеренное p (канал 0) флуктуирует на ±30% (окно 1 с) и сминает
+  // диаграмму; честное измерение остаётся на приборе p у сцены
+  const px = ch(1), py = ch(5);
+  const V1 = hud.V1, V2 = hud.V2, pL = hud.pL, pH = hud.pH;
+  const xa = V2 * 1.14, ya = pH * 1.18;
+  const mL = 40 * devicePixelRatio, mB = 16 * devicePixelRatio,
+        mT = 6 * devicePixelRatio, mR = 8 * devicePixelRatio;
+  const pw = w - mL - mR, ph = h - mT - mB;
+  const X = v => mL + v / xa * pw, Y = v => mT + ph - v / ya * ph;
+  // ЗАКРАШЕННАЯ площадь цикла = полезная работа (пока фаза пройдена)
+  const u = Math.min(4, kk / (n - 1) * 4);
+  const full = u >= 3.99 ? 1 : 0;
+  ectx.fillStyle = "rgba(255,209,102,0.16)";
+  ectx.fillRect(X(V1), Y(pH), X(V2) - X(V1), Y(pL) - Y(pH));
+  ectx.strokeStyle = "#ffd166";
+  ectx.lineWidth = 1.2 * devicePixelRatio;
+  ectx.strokeRect(X(V1), Y(pH), X(V2) - X(V1), Y(pL) - Y(pH));
+  // измеренный путь газа по циклу
+  ectx.strokeStyle = "#5aa8e8";
+  ectx.lineWidth = 2 * devicePixelRatio;
+  ectx.beginPath();
+  for (let q = 0; q <= kk; q++)
+    q ? ectx.lineTo(X(px[q]), Y(py[q])) : ectx.moveTo(X(px[q]), Y(py[q]));
+  ectx.stroke();
+  // текущая точка
+  ectx.fillStyle = "#e8f1ff";
+  ectx.strokeStyle = "#5aa8e8";
+  ectx.beginPath();
+  ectx.arc(X(px[kk]), Y(py[kk]), 3.5 * devicePixelRatio, 0, Math.PI * 2);
+  ectx.fill();
+  ectx.stroke();
+  ectx.strokeStyle = "rgba(139,150,179,0.45)";
+  ectx.lineWidth = 1;
+  ectx.strokeRect(mL, mT, pw, ph);
+  // деления
+  const tick = max => {
+    const raw = max / 4, pw2 = Math.pow(10, Math.floor(Math.log10(raw || 1)));
+    let st = pw2 * 10;
+    for (const m of [1, 2, 5, 10]) if (pw2 * m >= raw) { st = pw2 * m; break; }
+    return st;
+  };
+  ectx.font = `${10 * devicePixelRatio}px system-ui`;
+  ectx.fillStyle = "rgba(139,150,179,0.9)";
+  ectx.textAlign = "right";
+  ectx.textBaseline = "middle";
+  for (let v = 0; v <= ya + 1e-9; v += tick(ya)) {
+    const y = Y(v);
+    if (y < mT - 2 || y > mT + ph + 2) continue;
+    ectx.fillText(v.toFixed(0), mL - 4 * devicePixelRatio, y);
+  }
+  ectx.textAlign = "center";
+  ectx.textBaseline = "top";
+  for (let v = 0; v <= xa + 1e-9; v += tick(xa)) {
+    const x = X(v);
+    if (x > w - mR - 12 * devicePixelRatio) continue;
+    ectx.fillText(v.toFixed(1), x, mT + ph + 4 * devicePixelRatio);
+  }
+  ectx.textAlign = "right";
+  ectx.textBaseline = "alphabetic";
+  ectx.fillText("p, Па", w - 4 * devicePixelRatio, mT + 8 * devicePixelRatio);
+  ectx.textAlign = "left";
+  ectx.fillText("V, м³", mL + 4 * devicePixelRatio, mT + ph - 4 * devicePixelRatio);
+  // вершины цикла + η
+  ectx.font = `600 ${10.5 * devicePixelRatio}px system-ui`;
+  ectx.fillStyle = "#ffd166";
+  ectx.textAlign = "center";
+  ectx.fillText("площадь = A_цикла", (X(V1) + X(V2)) / 2,
+                (Y(pH) + Y(pL)) / 2);
+  // Колонка панели узкая (~290 px): у углов — только НОМЕРА тактов
+  // (названия не помещались и слипались — VLM), расшифровка — в шапке
+  ectx.fillStyle = "rgba(232,241,255,0.95)";
+  ectx.font = `600 ${13 * devicePixelRatio}px system-ui`;
+  ectx.textAlign = "left";
+  ectx.fillText("①", X(V1) + 5 * devicePixelRatio,
+                Y(pH) + 16 * devicePixelRatio);
+  ectx.fillText("④", X(V1) + 5 * devicePixelRatio,
+                Y(pL) - 6 * devicePixelRatio);
+  ectx.textAlign = "right";
+  ectx.fillText("②", X(V2) - 5 * devicePixelRatio,
+                Y(pH) + 16 * devicePixelRatio);
+  ectx.fillText("③", X(V2) - 5 * devicePixelRatio,
+                Y(pL) - 6 * devicePixelRatio);
+  const eta = (100 * (hud.eta || 0)).toFixed(0),
+        etaC = (100 * (hud.etaC || 0)).toFixed(0);
+  ectx.fillStyle = "#7ce38b";
+  ectx.textAlign = "left";
+  ectx.font = `600 ${10 * devicePixelRatio}px system-ui`;
+  ectx.fillText(`η = A/Q₁ = ${eta}% < η_Карно = ${etaC}%`,
+                mL + 8 * devicePixelRatio, mT + 8 * devicePixelRatio);
+  ectx.fillStyle = "rgba(139,150,179,0.9)";
+  ectx.fillText("① нагрев · ② расширение", mL + 8 * devicePixelRatio,
+                mT + 22 * devicePixelRatio);
+  ectx.fillText("③ охлаждение · ④ сжатие",
+                mL + 8 * devicePixelRatio, mT + 35 * devicePixelRatio);
+}
+
+function drawTdPanel(scene, w, h) {
+  const n = scene.frames.length;
+  if (n < 2) return;
+  const fr = scene.frames;
+  const hud = (scene.hydro && scene.hydro.hud) || scene.hud || {};
+  const vals = scene.frameVals || [];
+  const ch = i => vals.map(v => (v && v[i] !== undefined) ? v[i] : 0);
+  // Диаграммы состояния
+  if (scene.id === "td_adiabat")
+    return drawTdState(scene, hud, ch, w, h, {
+      xV: ch(1), yP: ch(0), xl: "V, м³", yl: "p, Па",
+      theory: V => ((hud.N || 40) * (hud.k || 0.004) * (hud.T1 || 300)) / V,
+      tLbl: "пунктир: изотерма p = NkT₁/V — адиабата идёт КРУЧЕ (сжатие греет)",
+    });
+  if (scene.id === "td_cycle")
+    return drawTdCycle(scene, hud, ch, w, h);
+  // Временные ряды
+  let series = [], units = "";
+  if (scene.id === "td_capacity") {
+    series = [
+      { arr: ch(0), color: "#ff7b72", lbl: "T_сталь" },
+      { arr: ch(1), color: "#5aa8e8", lbl: "T_вода" },
+    ];
+    units = "T, °C";
+  } else if (scene.id === "td_phases") {
+    series = [{ arr: ch(0), color: "#ffd166", lbl: "T" }];
+    units = "T, °C";
+  } else if (scene.id === "td_balance") {
+    series = [
+      { arr: ch(0), color: "#ff7b72", lbl: "T_сталь" },
+      { arr: ch(1), color: "#5aa8e8", lbl: "T_вода" },
+      { arr: ch(2), color: "#e8f1ff", lbl: "T_равн", dash: true },
+    ];
+    units = "T, °C";
+  } else if (scene.id === "td_mech_heat") {
+    series = [
+      { arr: ch(0), color: "#5aa8e8", lbl: "E_k" },
+      { arr: ch(1), color: "#ffb347", lbl: "Q" },
+      { arr: ch(0).map((v, k) => v + ch(1)[k]), color: "#7ce38b",
+        lbl: "E_k+Q = const", dash: true },
+    ];
+    units = "E, Дж";
+  } else if (scene.id === "td_first_law") {
+    series = [
+      { arr: ch(0), color: "#e8f1ff", lbl: "Q", dash: true },
+      { arr: ch(1), color: "#5aa8e8", lbl: "ΔU" },
+      { arr: ch(2), color: "#ffb347", lbl: "A" },
+    ];
+    units = "Дж";
+  } else if (scene.id === "td_second") {
+    series = [
+      { arr: ch(0), color: "#ff7b72", lbl: "T_горячих" },
+      { arr: ch(1), color: "#5aa8e8", lbl: "T_холодных" },
+    ];
+    units = "T, К";
+  } else return;
+  tdSeriesPlot(scene, series, units, w, h);
+}
+
+// Общий построитель временных рядов панели (копия хвоста drawMktPanel,
+// вынесена для сцен термодинамики): оси, тики 1-2-5, легенда, маркер
+// кадра, текущие значения в #einfo.
+function tdSeriesPlot(scene, series, units, w, h) {
+  const n = scene.frames.length;
+  const fr = scene.frames;
+  const mL = 40 * devicePixelRatio, mB = 16 * devicePixelRatio,
+        mT = 6 * devicePixelRatio, mR = 8 * devicePixelRatio;
+  const pw = w - mL - mR, ph = h - mT - mB;
+  const X = k => mL + k / (n - 1) * pw;
+  let lo = Infinity, hi = -Infinity;
+  for (const s of series)
+    for (const v of s.arr) { if (v < lo) lo = v; if (v > hi) hi = v; }
+  if (!isFinite(lo)) return;
+  if (hi - lo < 1e-9) { lo -= 0.5; hi += 0.5; }
+  const pad = (hi - lo) * 0.12; lo -= pad; hi += pad;
+  const Y = v => mT + ph - (v - lo) / (hi - lo) * ph;
+  if (lo < 0 && hi > 0) {
+    ectx.strokeStyle = "rgba(139,150,179,0.6)";
+    ectx.lineWidth = 1 * devicePixelRatio;
+    ectx.beginPath();
+    ectx.moveTo(mL, Y(0)); ectx.lineTo(w - mR, Y(0)); ectx.stroke();
+  }
+  for (const s of series) {
+    ectx.strokeStyle = s.color;
+    ectx.lineWidth = 1.6 * devicePixelRatio;
+    if (s.dash) ectx.setLineDash([5, 4]);
+    ectx.beginPath();
+    s.arr.forEach((v, k) => {
+      const x = X(k), y = Y(v);
+      k ? ectx.lineTo(x, y) : ectx.moveTo(x, y);
+    });
+    ectx.stroke();
+    ectx.setLineDash([]);
+  }
+  const raw = (hi - lo) / 4, pow = Math.pow(10, Math.floor(Math.log10(raw)));
+  let step = pow * 10;
+  for (const m of [1, 2, 5, 10]) if (pow * m >= raw) { step = pow * m; break; }
+  ectx.font = `${10 * devicePixelRatio}px system-ui`;
+  ectx.fillStyle = "rgba(139,150,179,0.9)";
+  ectx.textAlign = "right"; ectx.textBaseline = "middle";
+  for (let v = Math.ceil(lo / step) * step; v <= hi + step * 1e-6; v += step) {
+    const y = Y(v);
+    if (y < mT || y > mT + ph) continue;
+    ectx.fillText(Math.abs(v) >= 100 ? v.toFixed(0) : +v.toFixed(2) + "",
+                  mL - 4 * devicePixelRatio, y);
+  }
+  ectx.strokeStyle = "rgba(139,150,179,0.45)";
+  ectx.lineWidth = 1;
+  ectx.strokeRect(mL, mT, pw, ph);
+  const axEnd = fr[n - 1][0];
+  ectx.textAlign = "center"; ectx.textBaseline = "top";
+  const rawX = axEnd / 4, powX = Math.pow(10, Math.floor(Math.log10(rawX || 1)));
+  let stepX = powX * 10;
+  for (const m of [1, 2, 5, 10]) if (powX * m >= rawX) { stepX = powX * m; break; }
+  for (let xv = 0; xv <= axEnd + stepX * 1e-6; xv += stepX) {
+    const x = mL + xv / axEnd * pw;
+    if (x > w - mR - 14 * devicePixelRatio) continue;
+    ectx.fillText(+xv.toFixed(2) + "", x, mT + ph + 4 * devicePixelRatio);
+  }
+  ectx.textAlign = "left"; ectx.textBaseline = "alphabetic";
+  ectx.font = `600 ${10.5 * devicePixelRatio}px system-ui`;
+  const rowStep = 14 * devicePixelRatio;
+  const rowY = r => mT + (8 + r * rowStep) * devicePixelRatio;
+  let lx = mL + 8 * devicePixelRatio, row = 0;
+  for (const s of series) {
+    const itemW = (15 + 14 + s.lbl.length * 6.4) * devicePixelRatio;
+    if (lx + itemW > w - 8 * devicePixelRatio && row < 2) {
+      lx = mL + 8 * devicePixelRatio; row++;
+    }
+    ectx.strokeStyle = s.color;
+    ectx.lineWidth = 2.4 * devicePixelRatio;
+    ectx.beginPath();
+    ectx.moveTo(lx, rowY(row));
+    ectx.lineTo(lx + 12 * devicePixelRatio, rowY(row));
+    ectx.stroke();
+    ectx.fillStyle = s.color;
+    ectx.fillText(s.lbl, lx + 15 * devicePixelRatio,
+                  rowY(row) + 3.5 * devicePixelRatio);
+    lx += itemW;
+  }
+  ectx.fillStyle = "rgba(139,150,179,0.9)";
+  ectx.textAlign = "right";
+  ectx.font = `${10.5 * devicePixelRatio}px system-ui`;
+  ectx.fillText(units, w - 4 * devicePixelRatio, mT + 8 * devicePixelRatio);
+  ectx.fillText("t, с", w - 4 * devicePixelRatio, h - 2 * devicePixelRatio);
+  const kx = X(Math.round(state.frame));
+  ectx.strokeStyle = "rgba(91,140,255,0.9)";
+  ectx.lineWidth = 1;
+  ectx.beginPath();
+  ectx.moveTo(kx, mT); ectx.lineTo(kx, mT + ph);
+  ectx.stroke();
+  const kk = Math.min(n - 1, Math.round(state.frame));
+  $("einfo").innerHTML = series.map(s =>
+    `<span style="color:${s.color}">— ${s.lbl}(t)</span><br>` +
+    `${s.lbl} = ${Math.abs(s.arr[kk]) >= 100 ? s.arr[kk].toFixed(0)
+      : s.arr[kk].toFixed(2)} ${units.replace(/^[A-Za-zА-Яа-я_]+, /, "")}`
+  ).join("<br>") + `<br>t = ${fr[kk][0].toFixed(2)} с`;
+}
+
 // ---------- МКТ газа: сосуд, датчик, поршень, приборы (раздел mkt) ----
 // Молекулы — ШАРЫ (shape "ball"): летают в коробке, упруго бьются о
 // стенки. Датчик давления — ПРАВАЯ стенка жёстких сцен (жёлтая
@@ -4494,6 +5450,17 @@ function graphTitle(scene) {
       gas_isochor:   "Изохора: p/T = const",
       gas_dalton:    "Дальтон: p = p₁ + p₂",
     }[scene.id] || "МКТ газа";
+  if (scene.section === "td")
+    return {
+      td_capacity:  "Нагрев: две прямые Q = cmΔT",
+      td_phases:    "Фазовые переходы: лестница T(Q)",
+      td_balance:   "Выравнивание: T_равн из ΣQ = 0",
+      td_mech_heat: "E_k → Q: энергия сохраняется",
+      td_first_law: "Q = ΔU + A: три кривые",
+      td_adiabat:   "Адиабата: pV-путь против изотермы",
+      td_cycle:     "Цикл: площадь = A, η = A/Q₁",
+      td_second:    "Бывшие горячие и холодные сходятся",
+    }[scene.id] || "Термодинамика";
   if (scene.section === "work")
     return {
       work_force:         "Работы сил",
@@ -4558,6 +5525,10 @@ function drawEnergy() {
   }
   if (scene.section === "mkt") {
     drawMktPanel(scene, w, h);
+    return;
+  }
+  if (scene.section === "td") {
+    drawTdPanel(scene, w, h);
     return;
   }
   if (scene.section === "work") {
@@ -5079,6 +6050,7 @@ window.addEventListener("keydown", e => {
     // прибор, поршень — VLM-ревью), прочие тела — как раньше
     const agg = [];
     for (const b of state.cur.bodies) {
+      if (!b.label) continue;   // маркеры-границы вида — не для легенды
       if (b.shape === "ball") {
         const f = agg.find(a => a.key === b.label + b.color);
         if (f) f.n++;
@@ -5106,6 +6078,7 @@ window.addEventListener("keydown", e => {
                        momentum: "Импульс",
                        work: "Работа и энергия",
                        mkt: "МКТ газа",
+                       td: "Термодинамика",
                        mechanics: "Механика" };
   const secs = $("sections");
   for (const sec of order) {

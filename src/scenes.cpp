@@ -1351,6 +1351,22 @@ bool buildScene(const std::string& id, const std::map<std::string, double>& para
         meta = buildFloatLiquids(world, makeFloatLiquidsParams(params));
     } else if (id == "float_conditions") {
         meta = buildFloatCond(world, makeFloatCondParams(params));
+    } else if (id == "td_capacity") {
+        meta = buildTdCapacity(world, makeTdCapacityParams(params));
+    } else if (id == "td_phases") {
+        meta = buildTdPhases(world, makeTdPhasesParams(params));
+    } else if (id == "td_balance") {
+        meta = buildTdBalance(world, makeTdBalanceParams(params));
+    } else if (id == "td_mech_heat") {
+        meta = buildTdMechHeat(world, makeTdMechHeatParams(params));
+    } else if (id == "td_first_law") {
+        meta = buildTdFirstLaw(world, makeTdFirstLawParams(params));
+    } else if (id == "td_adiabat") {
+        meta = buildTdAdiabat(world, makeTdAdiabatParams(params));
+    } else if (id == "td_cycle") {
+        meta = buildTdCycle(world, makeTdCycleParams(params));
+    } else if (id == "td_second") {
+        meta = buildTdSecond(world, makeTdSecondParams(params));
     } else if (id == "stars") {
         meta = buildBinaryStars(world, makeStarsParams(params));
     } else if (id == "oscillator") {

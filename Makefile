@@ -113,6 +113,8 @@ SCENES = uniform avg_speed accel decel uturn free_fall horiz_throw \
 	energy_hill spring_gun efficiency_incline \
 	gas_pressure gas_mkt_eq gas_temperature gas_isotherm gas_isobar \
 	gas_isochor gas_dalton \
+	td_capacity td_phases td_balance td_mech_heat \
+	td_first_law td_adiabat td_cycle td_second \
 	angled_throw river_crossing circular stars oscillator ballistics
 
 viewer: $(CLI)
