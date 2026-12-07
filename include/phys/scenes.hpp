@@ -293,6 +293,7 @@ inline std::vector<SectionInfo> sections() {
         {"statics", "Статика"},
         {"hydro", "Гидростатика"},
         {"mechanics", "Механика"},
+        {"el", "Электростатика"},
     };
 }
 
@@ -1268,6 +1269,72 @@ SceneMeta buildTdAdiabat(World& w, const TdAdiabatParams& p = {});
 SceneMeta buildTdCycle(World& w, const TdCycleParams& p = {});
 SceneMeta buildTdSecond(World& w, const TdSecondParams& p = {});
 
+// ---- Электростатика (el): всё, что симулируется из конспекта ----
+struct ElCoulombParams {
+    double q1 = 5.0;           // мкКл
+    double q2 = 5.0;           // мкКл
+    double eps = 1.0;          // диэлектрическая проницаемость среды
+    double m = 40.0;           // г, каждого шарика
+    double duration = 0.0;     // 0 — авто (до вылета из кадра)
+};
+struct ElContactParams {
+    double n1 = 6.0;           // заряд шарика 1, e
+    double n2 = -2.0;          // заряд шарика 2, e
+    double duration = 6.5;
+};
+struct ElFieldParams {
+    double q1 = 3.0;           // мкКл, заряд диполя слева
+    double q2 = -3.0;          // мкКл, справа
+    double v0 = 3.4;           // м/с, пробный (пролёт у обоих зарядов)
+    double duration = 5.0;
+};
+struct ElUniformParams {
+    double U = 3000.0;          // В, между пластинами
+    double v0 = 3.5;            // м/с
+    double duration = 0.0;     // 0 — авто
+};
+struct ElEnergyParams {
+    double C = 1.0;             // мФ
+    double Uend = 10.0;         // В
+    double duration = 6.0;
+};
+struct ElBatteryParams {
+    double C1 = 2.0;           // мФ
+    double C2 = 1.0;           // мФ
+    double U0 = 12.0;           // В
+    double mode = 0.0;          // 0 параллельно, 1 последовательно
+    double duration = 5.0;
+};
+struct ElSphereParams {
+    double Q = 6.0;             // мкКл, заряд сферы
+    double R = 1.0;             // м, радиус сферы
+    double v0 = 3.0;            // м/с, пробный
+    double duration = 0.0;      // 0 — авто
+};
+
+ElCoulombParams makeElCoulombParams(
+    const std::map<std::string, double>& in);
+ElContactParams makeElContactParams(
+    const std::map<std::string, double>& in);
+ElFieldParams makeElFieldParams(
+    const std::map<std::string, double>& in);
+ElUniformParams makeElUniformParams(
+    const std::map<std::string, double>& in);
+ElEnergyParams makeElEnergyParams(
+    const std::map<std::string, double>& in);
+ElBatteryParams makeElBatteryParams(
+    const std::map<std::string, double>& in);
+ElSphereParams makeElSphereParams(
+    const std::map<std::string, double>& in);
+
+SceneMeta buildElCoulomb(World& w, const ElCoulombParams& p = {});
+SceneMeta buildElContact(World& w, const ElContactParams& p = {});
+SceneMeta buildElField(World& w, const ElFieldParams& p = {});
+SceneMeta buildElUniform(World& w, const ElUniformParams& p = {});
+SceneMeta buildElEnergy(World& w, const ElEnergyParams& p = {});
+SceneMeta buildElBattery(World& w, const ElBatteryParams& p = {});
+SceneMeta buildElSphere(World& w, const ElSphereParams& p = {});
+
 inline std::vector<std::string> sceneIds() {
     return {
         // Кинематика
@@ -1298,6 +1365,9 @@ inline std::vector<std::string> sceneIds() {
         // Термодинамика
         "td_capacity", "td_phases", "td_balance", "td_mech_heat",
         "td_first_law", "td_adiabat", "td_cycle", "td_second",
+        // Электростатика
+        "el_coulomb", "el_contact", "el_field", "el_uniform",
+        "el_energy", "el_battery", "el_sphere",
         // Механика
         "stars", "oscillator", "ballistics",
     };

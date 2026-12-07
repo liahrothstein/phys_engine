@@ -1367,6 +1367,20 @@ bool buildScene(const std::string& id, const std::map<std::string, double>& para
         meta = buildTdCycle(world, makeTdCycleParams(params));
     } else if (id == "td_second") {
         meta = buildTdSecond(world, makeTdSecondParams(params));
+    } else if (id == "el_coulomb") {
+        meta = buildElCoulomb(world, makeElCoulombParams(params));
+    } else if (id == "el_contact") {
+        meta = buildElContact(world, makeElContactParams(params));
+    } else if (id == "el_field") {
+        meta = buildElField(world, makeElFieldParams(params));
+    } else if (id == "el_uniform") {
+        meta = buildElUniform(world, makeElUniformParams(params));
+    } else if (id == "el_energy") {
+        meta = buildElEnergy(world, makeElEnergyParams(params));
+    } else if (id == "el_battery") {
+        meta = buildElBattery(world, makeElBatteryParams(params));
+    } else if (id == "el_sphere") {
+        meta = buildElSphere(world, makeElSphereParams(params));
     } else if (id == "stars") {
         meta = buildBinaryStars(world, makeStarsParams(params));
     } else if (id == "oscillator") {

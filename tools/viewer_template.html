@@ -1289,6 +1289,8 @@ function draw() {
     hydroOverlays.push(() => drawMktScene(scene, st, view, w, h));
   if (scene.section === "td")
     hydroOverlays.push(() => drawTdScene(scene, st, view, w, h));
+  if (scene.section === "el")
+    hydroOverlays.push(() => drawElScene(scene, st, view, w, h));
 
   // ---------- Статика: «мебель» сцены (за телами) ----------
   // Криволинейные дорожки (три вида равновесия): параболы + штриховка
@@ -1962,8 +1964,9 @@ function draw() {
           drawVector(p, v[2], v[3], scene.velColor || "#ffb347",
                      `v = ${vecSign(scene, v[2], v[3])}${speed.toFixed(1)} м/с`, k, 1);
       } else if (bm.shape !== "cube" && scene.section !== "mkt" &&
-                 scene.section !== "td") {
-        // МКТ/Термодинамика: скорость у молекул со сцены УБРАНА (просьба — отвлекает;
+                 scene.section !== "td" && scene.section !== "el") {
+        // МКТ/Термодинамика/Электростатика: скорость у молекул/зарядов
+        // со сцены УБРАНА (просьба — вместо неё ЗНАК заряда, рисует elSign);
         // v_кв и p — в подписях сверху, статистика — на панели)
         ctx.fillStyle = "rgba(221,228,245,0.75)";
         ctx.font = `${10.5 * devicePixelRatio}px system-ui`;
@@ -3776,7 +3779,7 @@ function drawWorkPanel(scene, w, h) {
   const rowY = r => mT + (8 + r * rowStep) * devicePixelRatio;
   let lx = mL + 8 * devicePixelRatio, row = 0;
   for (const s of series) {
-    const itemW = (15 + 14 + s.lbl.length * 6.4) * devicePixelRatio;
+    const itemW = (15 + 14 + s.lbl.length * 7.8) * devicePixelRatio;
     if (lx + itemW > w - 8 * devicePixelRatio && row < 2) {
       lx = mL + 8 * devicePixelRatio; row++;
     }
@@ -4119,7 +4122,7 @@ function drawTdScene(scene, st, view, w, h) {
   const hud = (scene.hydro && scene.hydro.hud) || scene.hud || {};
   const P = (x, y) => project([x, y], view, w, h);
   const t = st.t;
-  const idx = Math.min(scene.frames.length - 1, Math.floor(state.frame));
+  const idx = Math.min(scene.frames.length - 1, Math.round(state.frame));
   const fv = (scene.frameVals && scene.frameVals[idx]) || [];
   const val = i => +fv[i] || 0;
   const vals = scene.frameVals || [];
@@ -4916,7 +4919,7 @@ function tdSeriesPlot(scene, series, units, w, h) {
   const rowY = r => mT + (8 + r * rowStep) * devicePixelRatio;
   let lx = mL + 8 * devicePixelRatio, row = 0;
   for (const s of series) {
-    const itemW = (15 + 14 + s.lbl.length * 6.4) * devicePixelRatio;
+    const itemW = (15 + 14 + s.lbl.length * 7.8) * devicePixelRatio;
     if (lx + itemW > w - 8 * devicePixelRatio && row < 2) {
       lx = mL + 8 * devicePixelRatio; row++;
     }
@@ -4950,6 +4953,841 @@ function tdSeriesPlot(scene, series, units, w, h) {
   ).join("<br>") + `<br>t = ${fr[kk][0].toFixed(2)} с`;
 }
 
+
+// ---------- Электростатика: сцены (раздел el) ----
+// Всё, что симулируется из конспекта «Электростатика»: закон Кулона
+// (1/r², ε среды, 3-й закон), контакт проводников (Σq = const,
+// квантование q = Ne — электроны по одному), суперпозиция полей
+// (сетка стрелок E⃗ + три кривые на пробном), однородное поле
+// конденсатора (E = U/d, парабола, A = qU), энергия W = q²/2C,
+// соединения конденсаторов (C_экв), проводящая сфера (внутри E = 0).
+
+// Стрелка (поле/сила): линия + наконечник.
+function elArrow(x0, y0, x1, y1, color, lw) {
+  ctx.strokeStyle = color;
+  ctx.fillStyle = color;
+  ctx.lineWidth = lw || 1.6 * devicePixelRatio;
+  ctx.beginPath();
+  ctx.moveTo(x0, y0); ctx.lineTo(x1, y1);
+  ctx.stroke();
+  const ang = Math.atan2(y1 - y0, x1 - x0);
+  const hl = 5.5 * devicePixelRatio;
+  ctx.beginPath();
+  ctx.moveTo(x1, y1);
+  ctx.lineTo(x1 - hl * Math.cos(ang - 0.45),
+             y1 - hl * Math.sin(ang - 0.45));
+  ctx.lineTo(x1 - hl * Math.cos(ang + 0.45),
+             y1 - hl * Math.sin(ang + 0.45));
+  ctx.closePath();
+  ctx.fill();
+}
+
+
+// след пробного заряда: полилиния по прошлым кадрам (индекс тела bi)
+function elTrail(scene, P, bi, idx) {
+  ctx.strokeStyle = "rgba(255,209,102,0.6)";
+  ctx.lineWidth = 1.8 * devicePixelRatio;
+  ctx.beginPath();
+  for (let q = 0; q <= idx; q++) {
+    const b = scene.frames[q][1][bi];
+    if (!b) continue;
+    const pp = P(b[0], b[1]);
+    q ? ctx.lineTo(pp[0], pp[1]) : ctx.moveTo(pp[0], pp[1]);
+  }
+  ctx.stroke();
+}
+
+// Знак заряда на шарике — КРУПНО и читаемо, по центру (просьба:
+// вместо метки скорости). above: мелкий шарик — знак НАД ним.
+function elSign(p, rPx, sign, color, above) {
+  if (!sign) return;
+  const fs = above
+      ? Math.max(15, Math.min(22, rPx * 1.1)) * devicePixelRatio
+      : Math.max(14, Math.min(36, rPx * 1.25)) * devicePixelRatio;
+  ctx.font = `800 ${fs}px system-ui`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = color;
+  ctx.fillText(sign, p[0], above ? p[1] - rPx - 10 * devicePixelRatio
+                                  : p[1] + fs * 0.05);
+}
+
+function drawElScene(scene, st, view, w, h) {
+  const hud = (scene.hydro && scene.hydro.hud) || scene.hud || {};
+  const P = (x, y) => project([x, y], view, w, h);
+  const t = st.t;
+  const idx = Math.min(scene.frames.length - 1, Math.round(state.frame));
+  const fv = (scene.frameVals && scene.frameVals[idx]) || [];
+  const val = i => +fv[i] || 0;
+  const dp = devicePixelRatio;
+
+  // ---- Закон Кулона: размер r + пара равных сил (3-й закон) ----
+  if (scene.id === "el_coulomb") {
+    const b1 = st.bodies[0], b2 = st.bodies[1];
+    const r = val(0), F = val(1);
+    const a1 = P(b1[0], b1[1]), a2 = P(b2[0], b2[1]);
+    // знак заряда: крупно по центру, ПО ФАКТИЧЕСКОМУ знаку из формы
+    // (меняется вместе с цветом шара: «+» красный, «−» синий)
+    for (const b of [[b1, hud.q1 === undefined ? 5 : hud.q1],
+                     [b2, hud.q2 === undefined ? 5 : hud.q2]]) {
+      const p = P(b[0][0], b[0][1]);
+      elSign(p, Math.abs(P(b[0][0] + 0.10, b[0][1])[0] - p[0]),
+             b[1] >= 0 ? "+" : "−", "#ffffff");
+    }
+    // размерная линия r под зарядами
+    const p1 = P(b1[0], b1[1] - 0.5), p2 = P(b2[0], b2[1] - 0.5);
+    ctx.strokeStyle = "rgba(139,150,179,0.8)";
+    ctx.lineWidth = 1 * dp;
+    ctx.setLineDash([6 * dp, 4 * dp]);
+    ctx.beginPath();
+    ctx.moveTo(p1[0], p1[1]); ctx.lineTo(p2[0], p2[1]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    placeLabel(`r = ${r.toFixed(2)} м`, "#8b96b3",
+               (p1[0] + p2[0]) / 2, (p1[1] + p2[1]) / 2 - 10 * dp,
+               0, -1, 10.5);
+    // силы: РАВНЫЕ и противонаправленные, длина ∝ √|F|. Отталкивание
+    // (F > 0) — наружу, притяжение (F < 0, разноимённые) — ДРУГ К ДРУГУ
+    const fl = Math.min(70, 14 + 95 * Math.sqrt(Math.abs(F))) * dp;
+    const dir = Math.atan2(b2[1] - b1[1], b2[0] - b1[0]);
+    const ux = Math.cos(dir), uy = -Math.sin(dir);
+    const sg = F >= 0 ? 1 : -1;
+    elArrow(a1[0] - sg * ux * 15 * dp, a1[1] - sg * uy * 15 * dp,
+            a1[0] - sg * ux * (15 * dp + fl),
+            a1[1] - sg * uy * (15 * dp + fl), "#ff9d2e");
+    elArrow(a2[0] + sg * ux * 15 * dp, a2[1] + sg * uy * 15 * dp,
+            a2[0] + sg * ux * (15 * dp + fl),
+            a2[1] + sg * uy * (15 * dp + fl), "#ff9d2e");
+    placeLabel(`F = ${F.toFixed(3)} Н`, "#ff9d2e",
+               a1[0] - ux * 20 * dp, a1[1] - uy * 20 * dp - 20 * dp,
+               0, -1, 10.5);
+    placeLabel(`F = ${F.toFixed(3)} Н`, "#ff9d2e",
+               a2[0] + ux * 20 * dp, a2[1] + uy * 20 * dp - 20 * dp,
+               0, -1, 10.5);
+    const eps = hud.eps || 1;
+    const same = (hud.q1 === undefined ? 5 : hud.q1) *
+                 (hud.q2 === undefined ? 5 : hud.q2) >= 0;
+    placeLabel(`F = kq₁q₂/(εr²) · ε = ${eps} · ` +
+               (same ? "одноимённые: ОТТАЛКИВАЮТСЯ (F > 0)"
+                     : "разноимённые: ПРИТЯГИВАЮТСЯ (F < 0)") +
+               (eps > 1 ? ` · среда ослабляет в ${eps} раз` : ""),
+               "#e8f1ff", P(2.4, 3.35)[0], P(2.4, 3.35)[1], 0, -1, 11);
+    return;
+  }
+
+  // ---- Контакт: заряды по одному электрону + заземление ----
+  if (scene.id === "el_contact") {
+    const b1 = st.bodies[0], b2 = st.bodies[1];
+    const n1 = Math.round(val(0)), n2 = Math.round(val(1));
+    const c1 = P(b1[0], b1[1]), c2 = P(b2[0], b2[1]);
+    // знак заряда — КРУПНО по центру шара (полярность сразу видна;
+    // число электронов — в подписи q = Ne над шаром)
+    elSign(c1, Math.abs(P(b1[0] + 0.32, b1[1])[0] - c1[0]),
+           n1 > 0 ? "+" : n1 < 0 ? "−" : "",
+           n1 >= 0 ? "#ff7b72" : "#5aa8e8");
+    elSign(c2, Math.abs(P(b2[0] + 0.32, b2[1])[0] - c2[0]),
+           n2 > 0 ? "+" : n2 < 0 ? "−" : "",
+           n2 >= 0 ? "#ff7b72" : "#5aa8e8");
+    placeLabel(`q₁ = ${n1 > 0 ? "+" : ""}${n1}e`, "#ff7b72",
+               c1[0], c1[1] - 30 * dp, 0, -1, 11);
+    placeLabel(`q₂ = ${n2 > 0 ? "+" : ""}${n2}e`, "#5aa8e8",
+               c2[0], c2[1] - 30 * dp, 0, -1, 11);
+    placeLabel(`Σq = q₁+q₂ = ${n1 + n2 > 0 ? "+" : ""}${n1 + n2}e — ` +
+               `сохраняется (пока система замкнута)`, "#e8f1ff",
+               P(2.4, 3.1)[0], P(2.4, 3.1)[1], 0, -1, 11);
+    // контакт: электроны прыгают ПО ОДНОМУ (шарики летят 2 → 1)
+    if (t >= (hud.tTouch || 1) && t < 2.6 && n1 > n2) {
+      for (let q = 0; q < 3; q++) {
+        const f = (t * 4 + q / 3) % 1;
+        const ex = c2[0] - f * (c2[0] - c1[0]);
+        ctx.fillStyle = "rgba(90,168,232,0.95)";
+        ctx.beginPath();
+        ctx.arc(ex, c1[1], 3.4 * dp, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      placeLabel("электроны — ПО ОДНОМУ (q = Ne, квантование)",
+                 "#5aa8e8", (c1[0] + c2[0]) / 2, c1[1] - 44 * dp,
+                 0, -1, 10.5);
+    }
+    // заземление шарика 1: заряд стекает в Землю
+    if (t >= (hud.tGround || 4.2)) {
+      const gx = c1[0], gy = c1[1] + 30 * dp;
+      ctx.strokeStyle = "#8a94a6";
+      ctx.lineWidth = 2 * dp;
+      ctx.beginPath();
+      ctx.moveTo(gx, c1[1] + 24 * dp); ctx.lineTo(gx, gy);
+      ctx.stroke();
+      for (let q = 0; q < 3; q++) {
+        const ln = (14 - q * 4) * dp;
+        ctx.beginPath();
+        ctx.moveTo(gx - ln, gy + q * 4.5 * dp);
+        ctx.lineTo(gx + ln, gy + q * 4.5 * dp);
+        ctx.stroke();
+      }
+      for (let q = 0; q < 2; q++) {
+        const f = (t * 3 + q / 2) % 1;
+        ctx.fillStyle = "rgba(90,168,232,0.9)";
+        ctx.beginPath();
+        ctx.arc(gx + (q ? 5 : -5) * dp, gy - f * 22 * dp,
+                2.8 * dp, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      placeLabel("заземление: q₁ → 0 (φ_земли = 0)", "#8cc8ff",
+                 gx, gy + 34 * dp, 0, -1, 10.5);
+    }
+    return;
+  }
+
+  // ---- Суперпозиция: сетка стрелок поля диполя ----
+  if (scene.id === "el_field") {
+    elTrail(scene, P, 2, idx);   // след пробного заряда
+    // знаки зарядов — крупно на шарах, ПО ФАКТИЧЕСКОМУ знаку из
+    // формы (цвет шара меняется вместе с ним: «+» красный, «−» синий)
+    const sq1 = (hud.q1 === undefined ? 3 : hud.q1) >= 0,
+          sq2 = (hud.q2 === undefined ? -3 : hud.q2) >= 0,
+          sqp = (hud.qp === undefined ? 0.2 : hud.qp) >= 0;
+    for (const [bi, rW, sg, ab] of [
+      [0, 0.13, sq1 ? "+" : "−", false],
+      [1, 0.13, sq2 ? "+" : "−", false],
+      [2, 0.06, sqp ? "+" : "−", true]]) {
+      const b = st.bodies[bi];
+      const p = P(b[0], b[1]);
+      elSign(p, Math.abs(P(b[0] + rW, b[1])[0] - p[0]), sg,
+             ab ? "#ff7b72" : "#ffffff", ab);
+    }
+    const k = hud.k || 9e9, q1 = (hud.q1 || 3) * 1e-6,
+          q2 = (hud.q2 || -3) * 1e-6;
+    const c1 = [hud.c1x || 1.35, hud.c1y || 1.7],
+          c2 = [hud.c2x || 2.85, hud.c2y || 1.7];
+    const soft = 0.02;
+    for (let gx = 0; gx < 13; gx++) {
+      for (let gy = 0; gy < 8; gy++) {
+        const x = -0.3 + gx * 0.46, y = 0.1 + gy * 0.44;
+        const d1x = x - c1[0], d1y = y - c1[1];
+        const d2x = x - c2[0], d2y = y - c2[1];
+        const r1 = Math.hypot(d1x, d1y), r2 = Math.hypot(d2x, d2y);
+        if (r1 < 0.3 || r2 < 0.3) continue;
+        const E1 = k * q1 / Math.pow(r1 * r1 + soft, 1.5);
+        const E2 = k * q2 / Math.pow(r2 * r2 + soft, 1.5);
+        const Ex = E1 * d1x + E2 * d2x, Ey = E1 * d1y + E2 * d2y;
+        const Em = Math.hypot(Ex, Ey);
+        const a = Math.min(1, Em / 9000);
+        if (a < 0.07) continue;
+        const p = P(x, y);
+        const L = (7 + 8 * a) * dp;
+        elArrow(p[0], p[1], p[0] + Ex / Em * L, p[1] - Ey / Em * L,
+                `rgba(139,150,179,${(0.3 + 0.6 * a).toFixed(2)})`);
+      }
+    }
+    placeLabel(`E₁ = ${val(0).toFixed(0)} В/м`,
+               sq1 ? "#ff7b72" : "#5aa8e8",
+               P(1.35, 3.25)[0], P(1.35, 3.25)[1], 0, -1, 11);
+    placeLabel(`E₂ = ${val(1).toFixed(0)} В/м`,
+               sq2 ? "#ff7b72" : "#5aa8e8",
+               P(2.85, 3.25)[0], P(2.85, 3.25)[1], 0, -1, 11);
+    placeLabel(`на пробном: |E₁+E₂| = ${val(2).toFixed(0)} В/м — ` +
+               `складываются как ВЕКТОРЫ`, "#ffd166",
+               P(2.4, 0.12)[0], P(2.4, 0.12)[1], 0, -1, 11);
+    return;
+  }
+
+  // ---- Однородное поле конденсатора: пластины, E = U/d ----
+  if (scene.id === "el_uniform") {
+    elTrail(scene, P, 0, idx);   // след шарика (парабола → прямая)
+    // знак заряда шарика: крупно по центру (шарик +, летит к «−»)
+    {
+      const b = st.bodies[0];
+      const p = P(b[0], b[1]);
+      elSign(p, Math.abs(P(b[0] + 0.09, b[1])[0] - p[0]), "+",
+             "#1a2542");
+    }
+    const xL = hud.xL || 0.9, xR = hud.xR || 3.3;
+    const yP = hud.yP || 0.75, yM = hud.yM || 2.75;
+    const U = hud.U || 3000, d = hud.d || 2;
+    // пластины (проводники): верхняя «+», нижняя «−»
+    const tl = P(xL, yM + 0.12), br = P(xR, yP - 0.12);
+    const top = P(xL, yM), bot = P(xL, yP);
+    ctx.fillStyle = "#3a4258";
+    ctx.fillRect(Math.min(tl[0], br[0]), tl[1],
+                 Math.abs(br[0] - tl[0]), top[1] - tl[1]);
+    ctx.fillRect(Math.min(tl[0], br[0]), bot[1],
+                 Math.abs(br[0] - tl[0]), br[1] - bot[1]);
+    ctx.fillStyle = "#e8f1ff";
+    ctx.font = `700 ${12 * dp}px system-ui`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    for (let q = 0; q < 5; q++) {
+      const x = tl[0] + (br[0] - tl[0]) * (0.15 + 0.175 * q);
+      ctx.fillText("+", x, (tl[1] + top[1]) / 2);
+      ctx.fillText("−", x, (bot[1] + br[1]) / 2);
+    }
+    placeLabel("+ пластина (φ₁)", "#ff7b72", tl[0] + 30 * dp,
+               (tl[1] + top[1]) / 2 - 16 * dp, 0, -1, 10.5);
+    placeLabel("− пластина (φ₂)", "#5aa8e8", tl[0] + 30 * dp,
+               (bot[1] + br[1]) / 2 + 20 * dp, 0, -1, 10.5);
+    // однородное поле: равные стрелки вниз (от + к −)
+    for (let q = 0; q < 4; q++) {
+      const x = xL + (xR - xL) * (0.18 + 0.21 * q);
+      const a0 = P(x, yM - 0.28), a1 = P(x, yM - 0.72);
+      elArrow(a0[0], a0[1], a1[0], a1[1], "rgba(255,157,46,0.85)");
+    }
+    placeLabel(`E = U/d = ${U.toFixed(0)}/${d.toFixed(1)} = ` +
+               `${(U / d).toFixed(0)} В/м — ОДНОРОДНОЕ`, "#ffb347",
+               P((xL + xR) / 2, yM - 0.1)[0], P((xL + xR) / 2, yM - 0.1)[1],
+               0, -1, 11);
+    // размер d слева
+    const d0 = P(xL - 0.25, yP), d1 = P(xL - 0.25, yM);
+    ctx.strokeStyle = "rgba(139,150,179,0.8)";
+    ctx.lineWidth = 1 * dp;
+    ctx.beginPath();
+    ctx.moveTo(d0[0], d0[1]); ctx.lineTo(d1[0], d1[1]);
+    ctx.stroke();
+    for (const dd of [d0, d1]) {
+      ctx.beginPath();
+      ctx.moveTo(dd[0] - 4 * dp, dd[1]);
+      ctx.lineTo(dd[0] + 4 * dp, dd[1]);
+      ctx.stroke();
+    }
+    placeLabel(`d = ${d.toFixed(1)} м`, "#8b96b3", d0[0] - 12 * dp,
+               (d0[1] + d1[1]) / 2, 0, -1, 10.5);
+    placeLabel(`A = qU·Δy/d = ${(val(3) * 1000).toFixed(2)} мДж — ` +
+               `работа поля`, "#7ce38b", P(2.4, 0.1)[0], P(2.4, 0.1)[1],
+               0, -1, 11);
+    return;
+  }
+
+  // ---- Энергия конденсатора: заряд растёт, поле густеет ----
+  if (scene.id === "el_energy") {
+    const q = val(0), U = val(1), W = val(2);
+    const xL = 2.0, xR = 2.8, y0 = 1.05, y1 = 2.35;
+    const a = P(xL, y1), b = P(xL, y0), c = P(xR, y1), d2 = P(xR, y0);
+    ctx.fillStyle = "#3a4258";
+    ctx.fillRect(a[0] - 3.5 * dp, a[1], 7 * dp, b[1] - a[1]);
+    ctx.fillRect(c[0] - 3.5 * dp, c[1], 7 * dp, d2[1] - c[1]);
+    // заряды на пластинах: «−» слева, «+» справа (растёт с q)
+    const nQ = Math.min(10, Math.max(0, Math.round(q)));
+    ctx.font = `700 ${11.5 * dp}px system-ui`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    for (let k = 0; k < nQ; k++) {
+      const yy = a[1] + (b[1] - a[1]) * (0.08 + 0.84 * k / 9);
+      ctx.fillStyle = "#5aa8e8";
+      ctx.fillText("−", a[0] - 9 * dp, yy);
+      ctx.fillStyle = "#ff7b72";
+      ctx.fillText("+", c[0] + 9 * dp, yy);
+    }
+    // поле между пластинами: стрелки ← (от + к −), густота ∝ q
+    const nA = Math.max(1, Math.round(nQ / 2));
+    for (let k = 0; k < nA; k++) {
+      const yy = a[1] + (b[1] - a[1]) * (0.15 + 0.7 * k / Math.max(1, nA - 1 || 1));
+      const a0 = P(xR - 0.07, 0), a1 = P(xL + 0.07, 0);
+      elArrow(a0[0], yy, a1[0], yy, "rgba(255,157,46,0.8)");
+    }
+    placeLabel(`q = ${q.toFixed(1)} мКл → U = q/C = ${U.toFixed(1)} В`,
+               "#e8f1ff", P(2.4, 2.75)[0], P(2.4, 2.75)[1], 0, -1, 11);
+    placeLabel(`W = q²/2C = qU/2 = CU²/2 = ${W.toFixed(1)} мДж`,
+               "#ffd166", P(2.4, 0.35)[0], P(2.4, 0.35)[1], 0, -1, 11);
+    placeLabel("источник переносит заряд порциями dq — работа " +
+               "копится как ПЛОЩАДЬ под U(q)", "#8cc8ff",
+               P(2.4, 0.08)[0], P(2.4, 0.08)[1], 0, -1, 10.5);
+    return;
+  }
+
+  // ---- Соединения конденсаторов: ЗАМКНУТАЯ схема цепи ----
+  if (scene.id === "el_battery") {
+    const mode = hud.mode || 0, C1 = hud.C1 || 2, C2 = hud.C2 || 2;
+    const q1 = val(0), q2 = val(1);
+    const U1 = q1 / C1, U2 = q2 / C2;
+    const U0v = hud.U0 || 12;
+    // цвет подписей каждого конденсатора — как его кривая q_i на
+    // панели (просьба пользователя: свой цвет текста заряда)
+    const COL1 = "#ff7b72", COL2 = "#5aa8e8";
+    const wireCol = "#5268a0";
+    // масштаб мира в пикселях (чтобы провода доходили РОВНО до
+    // пластин конденсаторов — зазор в px пересчитываем в мир)
+    const pxW = Math.abs(P(1, 0)[0] - P(0, 0)[0]) || 1,
+          pxH = Math.abs(P(0, 0)[1] - P(0, 1)[1]) || 1;
+    const gX = 7 * dp / pxW, gY = 7 * dp / pxH;
+    const wire = (x0, y0, x1, y1) => {
+      const a = P(x0, y0), b = P(x1, y1);
+      ctx.strokeStyle = wireCol;
+      ctx.lineWidth = 1.8 * dp;
+      ctx.beginPath();
+      ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]);
+      ctx.stroke();
+    };
+    const dot = (x, y) => {          // узел соединения (точка схемы)
+      const p = P(x, y);
+      ctx.fillStyle = "#8fa3d9";
+      ctx.beginPath();
+      ctx.arc(p[0], p[1], 3.4 * dp, 0, Math.PI * 2);
+      ctx.fill();
+    };
+    // батарея: ВЕРТИКАЛЬНЫЙ элемент слева. МИР: ось Y растёт ВВЕРХ,
+    // поэтому бОльший y = выше на экране: длинная черта «+» — на
+    // y = 1.94 (ВЕРХ экрана), короткая толстая «−» — на y = 1.66
+    const btx = 0.75;
+    const bm = P(btx, 1.8), bPlus = P(btx, 1.94), bMinus = P(btx, 1.66);
+    ctx.strokeStyle = "#8a94a6";
+    ctx.lineWidth = 3 * dp;                 // длинная черта — «+»
+    ctx.beginPath();
+    ctx.moveTo(bm[0] - 11 * dp, bPlus[1]);
+    ctx.lineTo(bm[0] + 11 * dp, bPlus[1]);
+    ctx.stroke();
+    ctx.lineWidth = 5.5 * dp;               // короткая толстая — «−»
+    ctx.beginPath();
+    ctx.moveTo(bm[0] - 7 * dp, bMinus[1]);
+    ctx.lineTo(bm[0] + 7 * dp, bMinus[1]);
+    ctx.stroke();
+    placeLabel("+", "#ff7b72", bm[0] + 17 * dp, bPlus[1], 0, -1, 11);
+    placeLabel("−", "#5aa8e8", bm[0] + 17 * dp, bMinus[1], 0, -1, 11);
+    placeLabel(`U₀ = ${U0v.toFixed(0)} В`, "#e8f1ff", bm[0] - 30 * dp,
+               bm[1] - 13 * dp, 0, -1, 11);
+    placeLabel("батарея", "#8b96b3", bm[0] - 26 * dp, bm[1] + 13 * dp,
+               0, -1, 10.5);
+    // конденсатор: пластины ⟂ проводу. vert: «| |» на горизонтальной
+    // ветви; иначе «═ ═» на вертикальной. pl: «+» со стороны входа
+    const cap = (x, y, lbl, qv, Uv, col, vert, pl) => {
+      const p = P(x, y);
+      ctx.strokeStyle = "#8a94a6";
+      ctx.lineWidth = 3 * dp;
+      ctx.beginPath();
+      if (vert) {
+        ctx.moveTo(p[0] - 6 * dp, p[1] - 17 * dp);
+        ctx.lineTo(p[0] - 6 * dp, p[1] + 17 * dp);
+        ctx.moveTo(p[0] + 6 * dp, p[1] - 17 * dp);
+        ctx.lineTo(p[0] + 6 * dp, p[1] + 17 * dp);
+      } else {
+        ctx.moveTo(p[0] - 17 * dp, p[1] - 6 * dp);
+        ctx.lineTo(p[0] + 17 * dp, p[1] - 6 * dp);
+        ctx.moveTo(p[0] - 17 * dp, p[1] + 6 * dp);
+        ctx.lineTo(p[0] + 17 * dp, p[1] + 6 * dp);
+      }
+      ctx.stroke();
+      ctx.font = `700 ${10 * dp}px system-ui`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      if (vert) {          // «+»/«−» слева/справа по pl
+        ctx.fillStyle = pl ? "#ff7b72" : "#5aa8e8";
+        ctx.fillText(pl ? "+" : "−", p[0] - 13 * dp, p[1]);
+        ctx.fillStyle = pl ? "#5aa8e8" : "#ff7b72";
+        ctx.fillText(pl ? "−" : "+", p[0] + 13 * dp, p[1]);
+      } else {             // вертикальный: «+» сверху, «−» снизу
+        ctx.fillStyle = "#ff7b72";
+        ctx.fillText("+", p[0], p[1] - 13 * dp);
+        ctx.fillStyle = "#5aa8e8";
+        ctx.fillText("−", p[0], p[1] + 13 * dp);
+      }
+      placeLabel(lbl, col, p[0], p[1] - 36 * dp, 0, -1, 11);
+      // q и U — В ЦВЕТЕ своей кривой на панели
+      placeLabel(`q = ${qv.toFixed(1)} мКл`, col, p[0],
+                 p[1] + 40 * dp, 0, -1, 10);
+      placeLabel(`U = ${Uv.toFixed(1)} В`, col, p[0], p[1] + 55 * dp,
+                 0, -1, 10);
+    };
+    if (mode < 0.5) {
+      // ПАРАЛЛЕЛЬНО: две горизонтальные шины, конденсаторы —
+      // ВЕРТИКАЛЬНО между ними. Шина y = 2.4 — ВЕРХ (мир: Y вверх),
+      // y = 1.05 — низ. «+» батареи (верх, y = 1.94) соединён с
+      // ВЕРХНЕЙ шиной → верхние пластины «+»; «−» (низ) — с нижней
+      const yTop = 2.4, yBot = 1.05, yC = (yTop + yBot) / 2;
+      wire(btx, 1.94, btx, yTop);       // «+» батареи → верхняя шина
+      wire(btx, 1.66, btx, yBot);       // «−» батареи → нижняя шина
+      wire(btx, yTop, 3.55, yTop);      // верхняя шина (весь верх)
+      wire(btx, yBot, 3.55, yBot);      // нижняя шина (весь низ)
+      for (const cx of [1.9, 2.95]) {   // ветви конденсаторов
+        wire(cx, yTop, cx, yC + gY);    // верхняя шина → «+» пластина
+        wire(cx, yC - gY, cx, yBot);    // «−» пластина → нижняя шина
+        dot(cx, yTop); dot(cx, yBot);
+      }
+      cap(1.9, yC, "C₁", q1, U1, COL1, false, true);
+      cap(2.95, yC, "C₂", q2, U2, COL2, false, true);
+      placeLabel("параллельно: U₁ = U₂ = U₀ · C = C₁+C₂", "#8cc8ff",
+                 P(2.4, 3.1)[0], P(2.4, 3.1)[1], 0, -1, 11);
+    } else {
+      // ПОСЛЕДОВАТЕЛЬНО: один ЗАМКНУТЫЙ контур — «+» батареи →
+      // ВЕРХНЯЯ ветвь (y = 2.4, конденсаторы на ней) → C₁ → C₂ →
+      // правый бок вниз → нижняя ветвь (y = 1.2) → «−» батареи
+      const yTop = 2.4, yBot = 1.2, xR = 3.9, c1x = 1.89, c2x = 2.97;
+      wire(btx, 1.94, btx, yTop);      // «+» батареи вверх
+      wire(btx, yTop, c1x - gX, yTop);
+      wire(c1x + gX, yTop, c2x - gX, yTop);
+      wire(c2x + gX, yTop, xR, yTop);
+      wire(xR, yTop, xR, yBot);         // правая сторона вниз
+      wire(xR, yBot, btx, yBot);        // нижняя ветвь назад
+      wire(btx, yBot, btx, 1.66);       // к «−» батареи
+      cap(c1x, yTop, "C₁", q1, U1, COL1, true, true);
+      cap(c2x, yTop, "C₂", q2, U2, COL2, true, true);
+      placeLabel("последовательно: q₁ = q₂, U₁+U₂ = U₀ · " +
+                 "напряжение делится ОБРАТНО ёмкостям", "#8cc8ff",
+                 P(2.4, 3.1)[0], P(2.4, 3.1)[1], 0, -1, 11);
+    }
+    placeLabel(`C_экв = ${(hud.Ceq || 3).toFixed(2)} мФ · ` +
+               `U₁+U₂ = ${(U1 + U2).toFixed(1)} В`, "#e8f1ff",
+               P(2.4, 0.12)[0], P(2.4, 0.12)[1], 0, -1, 11);
+    return;
+  }
+
+  // ---- Проводящая сфера: заряд на поверхности, внутри пусто ----
+  if (scene.id === "el_sphere") {
+    elTrail(scene, P, 0, idx);   // след пробного сквозь сферу
+    // знак пробного заряда — над шариком
+    {
+      const b = st.bodies[0];
+      const p = P(b[0], b[1]);
+      elSign(p, Math.abs(P(b[0] + 0.07, b[1])[0] - p[0]), "+",
+             "#ff7b72", true);
+    }
+    const R = hud.R || 1, cx = hud.cx || 2.4, cy = hud.cy || 1.65;
+    const cc = P(cx, cy), pr = P(cx + R, cy);
+    const rp = Math.abs(pr[0] - cc[0]);
+    // стрелки поля СНАРУЖИ (радиальные)
+    for (let q = 0; q < 8; q++) {
+      const ang = q / 8 * 2 * Math.PI + 0.42;
+      const r1 = rp * 1.2, r2 = r1 + rp * 0.42;
+      elArrow(cc[0] + Math.cos(ang) * r1, cc[1] + Math.sin(ang) * r1,
+              cc[0] + Math.cos(ang) * r2, cc[1] + Math.sin(ang) * r2,
+              "rgba(255,157,46,0.7)");
+    }
+    // сфера: обвод + заряды НА ПОВЕРХНОСТИ
+    ctx.strokeStyle = "#6b7690";
+    ctx.lineWidth = 2 * dp;
+    ctx.beginPath();
+    ctx.arc(cc[0], cc[1], rp, 0, Math.PI * 2);
+    ctx.stroke();
+    for (let q = 0; q < 14; q++) {
+      const ang = q / 14 * 2 * Math.PI;
+      ctx.fillStyle = "#ff7b72";
+      ctx.beginPath();
+      ctx.arc(cc[0] + Math.cos(ang) * rp, cc[1] + Math.sin(ang) * rp,
+              3.4 * dp, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    placeLabel("внутри E = 0", "#8cc8ff", cc[0], cc[1], 0, -1, 11.5);
+    // размерная R
+    const ra = 0.6;
+    const re = P(cx + R * Math.cos(ra), cy + R * Math.sin(ra));
+    ctx.strokeStyle = "rgba(139,150,179,0.8)";
+    ctx.lineWidth = 1 * dp;
+    ctx.setLineDash([4 * dp, 3 * dp]);
+    ctx.beginPath();
+    ctx.moveTo(cc[0], cc[1]); ctx.lineTo(re[0], re[1]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    placeLabel("R", "#8b96b3", (cc[0] + re[0]) / 2 + 10 * dp,
+               (cc[1] + re[1]) / 2, 0, -1, 10.5);
+    placeLabel(`φ = kq/R = ${(hud.phi0 || 0).toFixed(0)} В — внутри ` +
+               `ПОСТОЯНЕН (эквипотенциаль)`, "#5aa8e8",
+               P(2.4, 3.3)[0], P(2.4, 3.3)[1], 0, -1, 11);
+    placeLabel(`E = kQ/r² снаружи · на пробном: ` +
+               `${val(2).toFixed(0)} В/м`, "#ffb347",
+               P(2.4, 0.1)[0], P(2.4, 0.1)[1], 0, -1, 11);
+    return;
+  }
+}
+
+
+// ---------- Электростатика: панель — кривые, F(r), площадь W ----
+// Кулон: измеренный путь на F(r) против пунктира 1/r². Контакт:
+// ступеньки по одному электрону. Суперпозиция: |E₁|, |E₂|, |E₁+E₂|.
+// Конденсатор: y (парабола) + v_y (прямая). Энергия: U(q) — прямая,
+// ЗАКРАШЕННАЯ площадь = W = qU/2. Батарея: q₁, q₂ → пунктиры q∞.
+// Сфера: профиль E(r) (левая ось) + φ(r) (правая ось), разрыв на R.
+
+// XY-панель: измеренный путь + пунктир-теория + точка (как drawTdState,
+// но теория опциональна и путь может ЗАКРАШИВАТЬСЯ — работа = энергия).
+function drawElXY(scene, xArr, yArr, theory, xl, yl, tLbl, fillArea,
+                  w, h, info) {
+  const n = scene.frames.length;
+  const kk = Math.min(n - 1, Math.round(state.frame));
+  let xa = Math.max(...xArr) * 1.1;
+  // ось Y — и В МИНУС: разноимённые заряды дают F < 0 (притяжение)
+  let yTop = Math.max(0, ...yArr) * 1.18;
+  let yBot = Math.min(0, ...yArr) * 1.12;
+  if (theory)
+    for (let q = 1; q <= 40; q++) {
+      const tv = theory(xa * q / 40) || 0;
+      if (tv > yTop) yTop = tv;
+      if (tv < yBot) yBot = tv * 1.12;
+    }
+  if (!(xa > 0)) xa = 1;
+  if (!(yTop > 0)) yTop = 1;
+  if (!(yBot < 0)) yBot = 0;
+  const yr = yTop - yBot;
+  const mL = 40 * devicePixelRatio, mB = 16 * devicePixelRatio,
+        mT = 6 * devicePixelRatio, mR = 8 * devicePixelRatio;
+  const pw = w - mL - mR, ph = h - mT - mB;
+  const X = v => mL + v / xa * pw,
+        Y = v => mT + ph - (v - yBot) / yr * ph;
+  ectx.save();
+  ectx.beginPath();
+  ectx.rect(mL, mT, pw, ph);
+  ectx.clip();
+  // закрашенная площадь под путём = работа (энергия конденсатора)
+  if (fillArea) {
+    ectx.fillStyle = "rgba(255,209,102,0.16)";
+    ectx.beginPath();
+    ectx.moveTo(X(0), Y(yBot));
+    for (let q = 0; q <= kk; q++) ectx.lineTo(X(xArr[q]), Y(yArr[q]));
+    ectx.lineTo(X(xArr[kk]), Y(yBot));
+    ectx.closePath();
+    ectx.fill();
+  }
+  // теория — пунктир
+  if (theory) {
+    ectx.strokeStyle = "rgba(139,150,179,0.95)";
+    ectx.lineWidth = 1.6 * devicePixelRatio;
+    ectx.setLineDash([5, 4]);
+    ectx.beginPath();
+    const x0 = xa * 0.04;
+    for (let q = 0; q <= 160; q++) {
+      const xv = x0 + (xa - x0) * q / 160;
+      const yv = theory(xv);
+      // теория бывает отрицательной (притяжение) — клипуем в диапазон
+      const yv2 = Math.min(Math.max(yv, yBot), yTop);
+      q ? ectx.lineTo(X(xv), Y(yv2)) : ectx.moveTo(X(xv), Y(yv2));
+    }
+    ectx.stroke();
+    ectx.setLineDash([]);
+  }
+  // измеренный путь (до текущего кадра)
+  ectx.strokeStyle = "#5aa8e8";
+  ectx.lineWidth = 2 * devicePixelRatio;
+  ectx.beginPath();
+  for (let q = 0; q <= kk; q++)
+    q ? ectx.lineTo(X(xArr[q]), Y(yArr[q]))
+      : ectx.moveTo(X(xArr[q]), Y(yArr[q]));
+  ectx.stroke();
+  ectx.restore();
+  // текущая точка
+  ectx.fillStyle = "#e8f1ff";
+  ectx.strokeStyle = "#5aa8e8";
+  ectx.lineWidth = 2 * devicePixelRatio;
+  ectx.beginPath();
+  ectx.arc(X(xArr[kk]), Y(yArr[kk]), 3.5 * devicePixelRatio, 0,
+           Math.PI * 2);
+  ectx.fill();
+  ectx.stroke();
+  ectx.strokeStyle = "rgba(139,150,179,0.45)";
+  ectx.lineWidth = 1;
+  ectx.strokeRect(mL, mT, pw, ph);
+  // деления «1-2-5»
+  const tick = max => {
+    const raw = max / 4, pw2 = Math.pow(10, Math.floor(Math.log10(raw || 1)));
+    let st = pw2 * 10;
+    for (const m of [1, 2, 5, 10]) if (pw2 * m >= raw) { st = pw2 * m; break; }
+    return st;
+  };
+  // ноль оси Y, если есть отрицательная ветвь (притяжение)
+  if (yBot < -1e-12) {
+    ectx.strokeStyle = "rgba(139,150,179,0.55)";
+    ectx.lineWidth = 1;
+    ectx.beginPath();
+    ectx.moveTo(mL, Y(0)); ectx.lineTo(mL + pw, Y(0));
+    ectx.stroke();
+  }
+  ectx.font = `${10 * devicePixelRatio}px system-ui`;
+  ectx.fillStyle = "rgba(139,150,179,0.9)";
+  ectx.textAlign = "right";
+  ectx.textBaseline = "middle";
+  const stY = tick(yr);
+  for (let v = Math.floor(yBot / stY) * stY; v <= yTop + 1e-9; v += stY) {
+    const y = Y(v);
+    if (y < mT - 2 || y > mT + ph + 2) continue;
+    ectx.fillText(Math.abs(v) >= 100 ? v.toFixed(0)
+                   : +v.toFixed(2) + "",
+                  mL - 4 * devicePixelRatio, y);
+  }
+  ectx.textAlign = "center";
+  ectx.textBaseline = "top";
+  for (let v = 0; v <= xa + 1e-9; v += tick(xa)) {
+    const x = X(v);
+    if (x > w - mR - 12 * devicePixelRatio) continue;
+    ectx.fillText(+v.toFixed(2) + "", x, mT + ph + 4 * devicePixelRatio);
+  }
+  ectx.textAlign = "right";
+  ectx.textBaseline = "alphabetic";
+  ectx.fillText(yl, w - 4 * devicePixelRatio, mT + 8 * devicePixelRatio);
+  ectx.textAlign = "left";
+  ectx.fillText(xl, mL + 4 * devicePixelRatio,
+                 mT + ph - 4 * devicePixelRatio);
+  ectx.font = `600 ${10.5 * devicePixelRatio}px system-ui`;
+  ectx.fillStyle = "rgba(139,150,179,0.95)";
+  ectx.fillText(tLbl, mL + 8 * devicePixelRatio,
+                mT + 8 * devicePixelRatio);
+  // текущие значения — в #einfo (что именно на графике СЕЙЧАС)
+  elInfo(scene, info || [
+    [xl.replace(", ", ""), xArr[kk], "#5aa8e8"],
+    [yl.replace(", ", ""), yArr[kk], "#5aa8e8"],
+  ]);
+}
+
+// Профиль сферы: E(r) — левая ось (красная), φ(r) — правая (синяя).
+// Обе кривые — теория; точка — измеренное поле на пробном заряде.
+function drawElSpherePanel(scene, hud, ch, w, h) {
+  const n = scene.frames.length;
+  const kk = Math.min(n - 1, Math.round(state.frame));
+  const Q = hud.Q || 6, R = hud.R || 1, k = hud.k || 9e9;
+  const Qc = Q * 1e-6;
+  const rMax = Math.max(...ch(0), R * 1.2) * 1.06;
+  const Emax = k * Qc / (R * R) * 1.2;
+  const phiMax = k * Qc / R * 1.2;
+  const mL = 40 * devicePixelRatio, mB = 16 * devicePixelRatio,
+        mT = 6 * devicePixelRatio, mR = 46 * devicePixelRatio;
+  const pw = w - mL - mR, ph = h - mT - mB;
+  const X = r => mL + r / rMax * pw;
+  const YE = v => mT + ph - v / Emax * ph;
+  const YF = v => mT + ph - v / phiMax * ph;
+  const Eof = r => r <= R ? 0 : k * Qc / (r * r);
+  const Fof = r => r <= R ? k * Qc / R : k * Qc / r;
+  // вертикаль на R (граница сферы)
+  ectx.strokeStyle = "rgba(139,150,179,0.55)";
+  ectx.lineWidth = 1 * devicePixelRatio;
+  ectx.setLineDash([5, 4]);
+  ectx.beginPath();
+  ectx.moveTo(X(R), mT); ectx.lineTo(X(R), mT + ph);
+  ectx.stroke();
+  ectx.setLineDash([]);
+  // E(r): 0 внутри, kQ/r² снаружи (левая ось, красная)
+  ectx.strokeStyle = "#ff7b72";
+  ectx.lineWidth = 2 * devicePixelRatio;
+  ectx.beginPath();
+  for (let q = 0; q <= 200; q++) {
+    const r = rMax * q / 200;
+    q ? ectx.lineTo(X(r), YE(Eof(r))) : ectx.moveTo(X(r), YE(Eof(r)));
+  }
+  ectx.stroke();
+  // φ(r): kQ/R внутри, kQ/r снаружи (правая ось, синяя)
+  ectx.strokeStyle = "#5aa8e8";
+  ectx.beginPath();
+  for (let q = 0; q <= 200; q++) {
+    const r = rMax * q / 200;
+    q ? ectx.lineTo(X(r), YF(Fof(r))) : ectx.moveTo(X(r), YF(Fof(r)));
+  }
+  ectx.stroke();
+  // измеренная точка: E на пробном
+  ectx.fillStyle = "#ffd166";
+  ectx.strokeStyle = "#e8f1ff";
+  ectx.lineWidth = 1.6 * devicePixelRatio;
+  ectx.beginPath();
+  ectx.arc(X(ch(0)[kk]), YE(ch(2)[kk]), 4 * devicePixelRatio, 0,
+           Math.PI * 2);
+  ectx.fill();
+  ectx.stroke();
+  ectx.strokeStyle = "rgba(139,150,179,0.45)";
+  ectx.lineWidth = 1;
+  ectx.strokeRect(mL, mT, pw, ph);
+  // оси: слева E (В/м), справа φ (В)
+  ectx.font = `${10 * devicePixelRatio}px system-ui`;
+  ectx.fillStyle = "rgba(139,150,179,0.9)";
+  ectx.textAlign = "right";
+  ectx.textBaseline = "middle";
+  for (let v = 0; v <= Emax; v += Emax / 4) {
+    ectx.fillText(v.toFixed(0), mL - 4 * devicePixelRatio, YE(v));
+  }
+  ectx.textAlign = "left";
+  for (let v = 0; v <= phiMax; v += phiMax / 4) {
+    ectx.fillText(v.toFixed(0), mL + pw + 5 * devicePixelRatio, YF(v));
+  }
+  ectx.textAlign = "center";
+  ectx.textBaseline = "top";
+  ectx.fillText("r, м", X(rMax / 2), mT + ph + 4 * devicePixelRatio);
+  ectx.font = `600 ${10.5 * devicePixelRatio}px system-ui`;
+  ectx.fillStyle = "#ff7b72";
+  ectx.fillText("E: 0 внутри, kQ/r² снаружи", mL + 8 * devicePixelRatio,
+                mT + 8 * devicePixelRatio);
+  ectx.fillStyle = "#5aa8e8";
+  ectx.fillText("φ: kQ/R внутри, kQ/r снаружи", mL + 8 * devicePixelRatio,
+                mT + 22 * devicePixelRatio);
+  elInfo(scene, [
+    ["r", ch(0)[kk], "#e8f1ff", "м"],
+    ["E", ch(2)[kk], "#ff7b72", "В/м"],
+    ["v", ch(1)[kk], "#ffd166", "м/с"],
+  ]);
+}
+
+// Текущие значения в #einfo — как у временных рядов tdSeriesPlot.
+// БЕЗ этого кастомные XY-панели не писали ничего, и при переключении
+// сцены (напр. «Поле конденсатора» → «Энергия») под графиком
+// оставались ВЕЛИЧИНЫ ПРОШЛОЙ сцены (баг).
+function elInfo(scene, rows) {
+  const el = document.getElementById("einfo");
+  if (!el) return;
+  const fr = scene.frames;
+  const kk = Math.min(fr.length - 1, Math.round(state.frame));
+  const fmt = v => Math.abs(v) >= 100 ? v.toFixed(0) : +v.toFixed(2) + "";
+  el.innerHTML = rows.map(r =>
+    `<span style="color:${r[2] || "#e8f1ff"}">— ${r[0]}</span><br>` +
+    `${r[0]} = ${fmt(r[1])} ${r[3] || ""}`
+  ).join("<br>") + `<br>t = ${fr[kk][0].toFixed(2)} с`;
+}
+
+function drawElPanel(scene, w, h) {
+  const n = scene.frames.length;
+  if (n < 2) return;
+  const hud = (scene.hydro && scene.hydro.hud) || scene.hud || {};
+  const vals = scene.frameVals || [];
+  const ch = i => vals.map(v => (v && v[i] !== undefined) ? v[i] : 0);
+  const kk = Math.min(n - 1, Math.round(state.frame));
+  if (scene.id === "el_coulomb") {
+    return drawElXY(scene, ch(0), ch(1), r => {
+      const k = hud.k || 9e9, s = hud.soft || 0.02;
+      return k * (hud.q1 || 5) * (hud.q2 || 5) * 1e-12 /
+             ((hud.eps || 1) * (r * r + s));
+    }, "r, м", "F, Н",
+      `пунктир: F = kq₁q₂/(εr²) · точка: F = ${ch(1)[kk].toFixed(3)} Н`,
+      false, w, h,
+      [["r", ch(0)[kk], "#5aa8e8", "м"],
+       ["F", ch(1)[kk], "#ff9d2e", "Н"]]);
+  }
+  if (scene.id === "el_energy") {
+    return drawElXY(scene, ch(0), ch(1), null, "q, мКл", "U, В",
+      `прямая U = q/C · площадь = W = qU/2 = ${ch(2)[n - 1].toFixed(1)} мДж`,
+      true, w, h,
+      [["q", ch(0)[kk], "#5aa8e8", "мКл"],
+       ["U", ch(1)[kk], "#e8f1ff", "В"],
+       ["W", ch(2)[kk], "#ffd166", "мДж"]]);
+  }
+  if (scene.id === "el_sphere")
+    return drawElSpherePanel(scene, hud, ch, w, h);
+  // временные ряды
+  let series = [], units = "";
+  if (scene.id === "el_contact") {
+    const mid = ((hud.n1 || 0) + (hud.n2 || 0)) / 2;
+    series = [
+      { arr: ch(0), color: "#ff7b72", lbl: "q₁" },
+      { arr: ch(1), color: "#5aa8e8", lbl: "q₂" },
+      { arr: ch(0).map(() => mid), color: "#e8f1ff",
+        lbl: "(q₁+q₂)/2", dash: true },
+    ];
+    units = "q, e";
+  } else if (scene.id === "el_field") {
+    series = [
+      { arr: ch(0), color: "#ff7b72", lbl: "E₁" },
+      { arr: ch(1), color: "#5aa8e8", lbl: "E₂" },
+      { arr: ch(2), color: "#ffd166", lbl: "|E₁+E₂|" },
+    ];
+    units = "E, В/м";
+  } else if (scene.id === "el_uniform") {
+    series = [
+      { arr: ch(1), color: "#5aa8e8", lbl: "y (парабола)" },
+      { arr: ch(2), color: "#ffb347", lbl: "v_y (прямая)" },
+    ];
+    units = "y м; v_y м/с";
+  } else if (scene.id === "el_battery") {
+    series = [
+      { arr: ch(0), color: "#ff7b72", lbl: "q₁" },
+      { arr: ch(1), color: "#5aa8e8", lbl: "q₂" },
+      { arr: ch(0).map(() => hud.q1i || 0), color: "#e8f1ff",
+        lbl: "∞₁", dash: true },
+      { arr: ch(1).map(() => hud.q2i || 0), color: "#8cc8ff",
+        lbl: "∞₂", dash: true },
+    ];
+    units = "мКл";
+  } else return;
+  tdSeriesPlot(scene, series, units, w, h);
+}
+
 // ---------- МКТ газа: сосуд, датчик, поршень, приборы (раздел mkt) ----
 // Молекулы — ШАРЫ (shape "ball"): летают в коробке, упруго бьются о
 // стенки. Датчик давления — ПРАВАЯ стенка жёстких сцен (жёлтая
@@ -4961,7 +5799,7 @@ function drawMktScene(scene, st, view, w, h) {
   const hud = (scene.hydro && scene.hydro.hud) || scene.hud || {};
   const P = (x, y) => project([x, y], view, w, h);
   const t = st.t;
-  const idx = Math.min(scene.frames.length - 1, Math.floor(state.frame));
+  const idx = Math.min(scene.frames.length - 1, Math.round(state.frame));
   const fv = (scene.frameVals && scene.frameVals[idx]) || [];
   const val = i => +fv[i] || 0;
   const H = hud.H || 2.25;
@@ -5392,7 +6230,7 @@ function drawMktPanel(scene, w, h) {
   const rowY = r => mT + (8 + r * rowStep) * devicePixelRatio;
   let lx = mL + 8 * devicePixelRatio, row = 0;
   for (const s of series) {
-    const itemW = (15 + 14 + s.lbl.length * 6.4) * devicePixelRatio;
+    const itemW = (15 + 14 + s.lbl.length * 7.8) * devicePixelRatio;
     if (lx + itemW > w - 8 * devicePixelRatio && row < 2) {
       lx = mL + 8 * devicePixelRatio; row++;
     }
@@ -5461,6 +6299,16 @@ function graphTitle(scene) {
       td_cycle:     "Цикл: площадь = A, η = A/Q₁",
       td_second:    "Бывшие горячие и холодные сходятся",
     }[scene.id] || "Термодинамика";
+  if (scene.section === "el")
+    return {
+      el_coulomb: "Кулон: F(r) против пунктира 1/r²",
+      el_contact: "Контакт: ступеньки по одному e",
+      el_field:   "Суперпозиция: E₁, E₂ и их сумма",
+      el_uniform: "Парабола в поле и прямая после",
+      el_energy:  "U(q): прямая, площадь = W",
+      el_battery: "Заряды q₁, q₂ → к равновесию",
+      el_sphere:  "Профиль: E и φ через границу R",
+    }[scene.id] || "Электростатика";
   if (scene.section === "work")
     return {
       work_force:         "Работы сил",
@@ -5529,6 +6377,10 @@ function drawEnergy() {
   }
   if (scene.section === "td") {
     drawTdPanel(scene, w, h);
+    return;
+  }
+  if (scene.section === "el") {
+    drawElPanel(scene, w, h);
     return;
   }
   if (scene.section === "work") {
@@ -6079,6 +6931,7 @@ window.addEventListener("keydown", e => {
                        work: "Работа и энергия",
                        mkt: "МКТ газа",
                        td: "Термодинамика",
+                       el: "Электростатика",
                        mechanics: "Механика" };
   const secs = $("sections");
   for (const sec of order) {
