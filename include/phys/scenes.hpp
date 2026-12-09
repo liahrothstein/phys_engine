@@ -294,6 +294,7 @@ inline std::vector<SectionInfo> sections() {
         {"hydro", "Гидростатика"},
         {"mechanics", "Механика"},
         {"el", "Электростатика"},
+        {"dc", "Электрический ток"},
     };
 }
 
@@ -1312,6 +1313,133 @@ struct ElSphereParams {
     double duration = 0.0;      // 0 — авто
 };
 
+// == Постоянный ток (раздел dc, конспект educon.by «Электрический
+// ток») — модельные сцены: точные формулы в каналах кадра ==
+struct DcCurrentParams {
+    double I1 = 2.0;            // А, фаза 1
+    double I2 = 5.0;            // А, фаза 2
+    double t1 = 2.0;            // с, длительность фазы 1
+    double duration = 6.0;
+};
+struct DcDensityParams {
+    double n = 8.5e9;           // концентрация, ×10¹⁹ м⁻³ (медь)
+    double S = 1.0e-6;          // м², сечение (1 мм²)
+    double duration = 6.0;      // дрейф v растёт 0 → 0.1 мм/с
+};
+struct DcResistanceParams {
+    double rho = 1.1e-6;        // Ом·м (нихром)
+    double S = 1.0e-6;          // м² (1 мм²)
+    double U = 5.5;             // В (l = 10 м → R = 11 Ом, I = 0.5 А)
+    double duration = 6.0;      // длина l растёт 0.5 → 10 м
+};
+struct DcOhmParams {
+    double R = 20.0;            // Ом, резистор (режим 0)
+    double Rd = 5.0;            // Ом, прямое сопротивление диода
+    double mode = 0.0;          // 0 резистор, 1 диод
+    double duration = 8.5;      // свип U шагами 0.05 В/кадр
+};
+struct DcSeriesParams {
+    double U = 9.0;             // В
+    double R1 = 2.0;            // Ом
+    double R2max = 16.0;        // Ом, реостат растёт 1 → R2max
+    double duration = 6.5;
+};
+struct DcParallelParams {
+    double U = 6.0;             // В
+    double R1 = 3.0;            // Ом
+    double R2min = 1.5;         // Ом, реостат ветви 2 растёт → R2max
+    double R2max = 18.0;        // Ом
+    double duration = 6.5;
+};
+struct DcFullParams {
+    double emf = 12.0;          // В
+    double r = 1.0;             // Ом, внутреннее
+    double duration = 7.0;      // R растёт 0.5 → 11.5 Ом
+};
+struct DcBatteriesParams {
+    double emf1 = 9.0;          // В
+    double emf2 = 3.0;          // В
+    double R = 5.0;             // Ом, нагрузка
+    double rr = 0.5;            // Ом, внутреннее КАЖДОГО источника
+    double duration = 9.0;      // 3 фазы по 3 с
+};
+struct DcJouleParams {
+    double U = 6.0;             // В
+    double R0 = 10.0;           // Ом при 20 °C
+    double alpha = 0.0045;      // 1/К (вольфрам)
+    double duration = 8.0;
+};
+struct DcBalanceParams {
+    double emf = 10.0;          // В
+    double r = 2.0;             // Ом
+    double duration = 8.0;      // R растёт 0.4 → 4.0 Ом (через r!)
+};
+struct DcElectrolysisParams {
+    double k = 0.33;            // мг/Кл (медь, электрохим. эквивалент)
+    double I = 2.0;             // А
+    double duration = 9.0;
+};
+struct DcGasParams {
+    double beta = 40.0;         // пар/с, мощность ионизатора
+    double tau = 1.0;           // с, вынос ионов на электроды
+    double gam = 0.01;          // рекомбинация γn²
+    double duration = 7.0;      // ON до 0.65·duration, потом OFF
+};
+struct DcVacuumParams {
+    double In = 2.0;            // А, ток насыщения (Ричардсон при T_гор)
+    double duration = 9.0;      // 3 фазы: холод / накал / реверс
+};
+struct DcMetersParams {
+    double U = 10.0;            // В
+    double R = 100.0;           // Ом, нагрузка
+    double RA = 10.0;           // Ом, амперметр (в цепи!)
+    double duration = 6.0;      // 3 фазы R_V: R/10 / R / 1 МОм
+};
+
+DcCurrentParams makeDcCurrentParams(
+    const std::map<std::string, double>& in);
+DcDensityParams makeDcDensityParams(
+    const std::map<std::string, double>& in);
+DcResistanceParams makeDcResistanceParams(
+    const std::map<std::string, double>& in);
+DcOhmParams makeDcOhmParams(
+    const std::map<std::string, double>& in);
+DcSeriesParams makeDcSeriesParams(
+    const std::map<std::string, double>& in);
+DcParallelParams makeDcParallelParams(
+    const std::map<std::string, double>& in);
+DcFullParams makeDcFullParams(
+    const std::map<std::string, double>& in);
+DcBatteriesParams makeDcBatteriesParams(
+    const std::map<std::string, double>& in);
+DcJouleParams makeDcJouleParams(
+    const std::map<std::string, double>& in);
+DcBalanceParams makeDcBalanceParams(
+    const std::map<std::string, double>& in);
+DcElectrolysisParams makeDcElectrolysisParams(
+    const std::map<std::string, double>& in);
+DcGasParams makeDcGasParams(
+    const std::map<std::string, double>& in);
+DcVacuumParams makeDcVacuumParams(
+    const std::map<std::string, double>& in);
+DcMetersParams makeDcMetersParams(
+    const std::map<std::string, double>& in);
+
+SceneMeta buildDcCurrent(World& w, const DcCurrentParams& p = {});
+SceneMeta buildDcDensity(World& w, const DcDensityParams& p = {});
+SceneMeta buildDcResistance(World& w, const DcResistanceParams& p = {});
+SceneMeta buildDcOhm(World& w, const DcOhmParams& p = {});
+SceneMeta buildDcSeries(World& w, const DcSeriesParams& p = {});
+SceneMeta buildDcParallel(World& w, const DcParallelParams& p = {});
+SceneMeta buildDcFull(World& w, const DcFullParams& p = {});
+SceneMeta buildDcBatteries(World& w, const DcBatteriesParams& p = {});
+SceneMeta buildDcJoule(World& w, const DcJouleParams& p = {});
+SceneMeta buildDcBalance(World& w, const DcBalanceParams& p = {});
+SceneMeta buildDcElectrolysis(World& w, const DcElectrolysisParams& p = {});
+SceneMeta buildDcGas(World& w, const DcGasParams& p = {});
+SceneMeta buildDcVacuum(World& w, const DcVacuumParams& p = {});
+SceneMeta buildDcMeters(World& w, const DcMetersParams& p = {});
+
 ElCoulombParams makeElCoulombParams(
     const std::map<std::string, double>& in);
 ElContactParams makeElContactParams(
@@ -1368,6 +1496,11 @@ inline std::vector<std::string> sceneIds() {
         // Электростатика
         "el_coulomb", "el_contact", "el_field", "el_uniform",
         "el_energy", "el_battery", "el_sphere",
+        // Электрический ток
+        "dc_current", "dc_density", "dc_resistance", "dc_ohm",
+        "dc_series", "dc_parallel", "dc_full", "dc_batteries",
+        "dc_joule", "dc_balance", "dc_electrolysis", "dc_gas",
+        "dc_vacuum", "dc_meters",
         // Механика
         "stars", "oscillator", "ballistics",
     };

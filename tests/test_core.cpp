@@ -1842,3 +1842,284 @@ TEST_CASE("МКТ: изотерма pV = const, изобара V/T = const") {
         CHECK(fv2[0] / fv2[1] == doctest::Approx(0.02).epsilon(0.01));
     }
 }
+
+// == Электрический ток: физика модельных сцен (законы проверяются на
+// каналах кадра frameValues — как в E2E обоих UI) ==
+
+TEST_CASE("Ток: I = q/t по фазам, I_ср = q/t; I = q₀nvS, j = I/S") {
+    using namespace phys;
+    scenes::DcCurrentParams p;   // I1=2 А, I2=5 А, t1=2 с, 6 с
+    World w; auto meta = scenes::buildDcCurrent(w, p);
+    CHECK(meta.id == "dc_current");
+    for (double t = 0.5; t <= 6.0; t += 0.25) {
+        const auto v = meta.frameValues({}, t);
+        const double I = t < 2.0 ? 2.0 : 5.0;
+        const double q = t < 2.0 ? 2.0 * t : 4.0 + 5.0 * (t - 2.0);
+        CHECK(v[1] == doctest::Approx(I).epsilon(1e-12));
+        CHECK(v[0] == doctest::Approx(q).epsilon(1e-12));
+        CHECK(v[2] == doctest::Approx(q / t).epsilon(1e-12));
+    }
+    // форма меняет фазы: клампинг единиц нет, только чтение
+    std::map<std::string, double> in{{"I1", 3}, {"I2", 1},
+                                     {"t1", 4}};
+    const auto pp = scenes::makeDcCurrentParams(in);
+    CHECK(pp.I1 == 3.0); CHECK(pp.I2 == 1.0); CHECK(pp.t1 == 4.0);
+    World w2; auto m2 = scenes::buildDcCurrent(w2, pp);
+    const auto v2 = m2.frameValues({}, 5.0);   // фаза 2
+    CHECK(v2[1] == doctest::Approx(1.0).epsilon(1e-12));
+    CHECK(v2[0] == doctest::Approx(3.0 * 4.0 + 1.0).epsilon(1e-12));
+
+    // плотность тока: I = q₀nvS (медь 8.5e28 м⁻³), j = I/S
+    scenes::DcDensityParams pd;
+    World w3; auto md = scenes::buildDcDensity(w3, pd);
+    CHECK(md.id == "dc_density");
+    for (double t = 0.5; t <= 6.0; t += 0.5) {
+        const auto v = md.frameValues({}, t);
+        const double vdr = 1e-4 * (t / 6.0);    // линейный разгон
+        CHECK(v[0] == doctest::Approx(vdr).epsilon(1e-12));
+        CHECK(v[1] == doctest::Approx(
+                  1.6e-19 * 8.5e28 * vdr * 1e-6).epsilon(1e-12));
+        CHECK(v[2] == doctest::Approx(v[1] / 1e-6).epsilon(1e-12));
+    }
+    // форма: S в мм² → СИ при сборке
+    std::map<std::string, double> ind{{"S", 2.0}};
+    const auto pd2 = scenes::makeDcDensityParams(ind);
+    CHECK(pd2.S == doctest::Approx(2.0e-6).epsilon(1e-15));
+}
+
+TEST_CASE("Сопротивление R = ρl/S и ВАХ: резистор и порог диода") {
+    using namespace phys;
+    scenes::DcResistanceParams p;  // нихром, l: 0.5→10 м
+    World w; auto meta = scenes::buildDcResistance(w, p);
+    CHECK(meta.id == "dc_resistance");
+    for (double t = 0.5; t <= 6.0; t += 0.5) {
+        const auto v = meta.frameValues({}, t);
+        const double s = t <= 0.3 ? 0.0 : (t >= 5.7 ? 1.0
+                                                   : (t - 0.3) / 5.4);
+        const double l = 0.5 + 9.5 * s;
+        CHECK(v[0] == doctest::Approx(l).epsilon(1e-12));
+        CHECK(v[1] == doctest::Approx(1.1e-6 * l / 1e-6).epsilon(1e-9));
+        CHECK(v[2] == doctest::Approx(5.5 / v[1]).epsilon(1e-9));
+    }
+    // форма: ρ в мкОм·м → Ом·м
+    const auto pr = scenes::makeDcResistanceParams(
+        {{"rho", 2.0}, {"S", 3.0}});
+    CHECK(pr.rho == doctest::Approx(2.0e-6).epsilon(1e-18));
+    CHECK(pr.S == doctest::Approx(3.0e-6).epsilon(1e-18));
+
+    // ВАХ: резистор I = U/R ровно; диод — порог 0.6 В, обратный ноль
+    scenes::DcOhmParams po;
+    World wo; auto mo = scenes::buildDcOhm(wo, po);
+    for (int k = 0; k <= 510; k += 5) {
+        const auto v = mo.frameValues({}, k / 60.0);
+        CHECK(v[1] == doctest::Approx(v[0] / 20.0).epsilon(1e-12));
+    }
+    po.mode = 1.0;
+    World wd; auto mdi = scenes::buildDcOhm(wd, po);
+    int fwd = 0;
+    for (int k = 0; k <= 510; k += 5) {
+        const auto v = mdi.frameValues({}, k / 60.0);
+        if (v[0] > 0.6) {
+            CHECK(v[1] == doctest::Approx((v[0] - 0.6) / 5.0)
+                                       .epsilon(1e-12));
+            ++fwd;
+        } else {
+            CHECK(v[1] == 0.0);
+        }
+        if (v[0] < -1.0) CHECK(v[1] == 0.0);
+    }
+    CHECK(fwd > 40);   // кадров с U > 0.6 при шаге 5: ~49
+}
+
+TEST_CASE("Соединения: U = U₁+U₂; I = I₁+I₂; R_экв = R₁R₂/(R₁+R₂)") {
+    using namespace phys;
+    scenes::DcSeriesParams p;   // U=9, R1=2, R2: 1→16
+    World w; auto meta = scenes::buildDcSeries(w, p);
+    CHECK(meta.id == "dc_series");
+    for (double t = 0.5; t <= 6.5; t += 0.5) {
+        const auto v = meta.frameValues({}, t);
+        CHECK(v[1] + v[2] == doctest::Approx(9.0).epsilon(1e-12));
+        const double R2 = 1.0 + 15.0 * (t <= 0.4 ? 0.0
+                 : t >= 6.1 ? 1.0 : (t - 0.4) / 5.7);
+        CHECK(v[0] == doctest::Approx(9.0 / (2.0 + R2))
+                                    .epsilon(1e-12));
+        CHECK(v[1] == doctest::Approx(v[0] * 2.0).epsilon(1e-12));
+        CHECK(v[2] == doctest::Approx(v[0] * R2).epsilon(1e-12));
+    }
+    scenes::DcParallelParams pp;   // U=6, R1=3, R2: 1.5→18
+    World w2; auto m2 = scenes::buildDcParallel(w2, pp);
+    CHECK(m2.id == "dc_parallel");
+    for (double t = 0.5; t <= 6.5; t += 0.5) {
+        const auto v = m2.frameValues({}, t);
+        CHECK(v[1] == doctest::Approx(2.0).epsilon(1e-12)); // U/R₁
+        CHECK(v[0] == doctest::Approx(v[1] + v[2]).epsilon(1e-12));
+        const double R2 = 1.5 + 16.5 * (t <= 0.4 ? 0.0
+                 : t >= 6.1 ? 1.0 : (t - 0.4) / 5.7);
+        CHECK(v[2] == doctest::Approx(6.0 / R2).epsilon(1e-12));
+        // R_экв = U/I = R₁R₂/(R₁+R₂)
+        CHECK(6.0 / v[0] == doctest::Approx(
+                  3.0 * R2 / (3.0 + R2)).epsilon(1e-12));
+    }
+}
+
+TEST_CASE("Полная цепь и источники: I = ε/(R+r), U_кл, ε₁±ε₂") {
+    using namespace phys;
+    scenes::DcFullParams p;   // ε=12, r=1, R: 0.5→11.5
+    World w; auto meta = scenes::buildDcFull(w, p);
+    CHECK(meta.id == "dc_full");
+    for (double t = 0.5; t <= 7.0; t += 0.5) {
+        const auto v = meta.frameValues({}, t);
+        CHECK(v[1] == doctest::Approx(12.0 / (v[0] + 1.0))
+                                    .epsilon(1e-12));
+        CHECK(v[2] == doctest::Approx(12.0 - v[1] * 1.0)
+                                    .epsilon(1e-12));
+    }
+    const auto ve = meta.frameValues({}, 7.0);
+    CHECK(ve[0] == doctest::Approx(11.5).epsilon(1e-12));
+    CHECK(ve[1] == doctest::Approx(12.0 / 12.5).epsilon(1e-12));
+    // I_кз = ε/r = 12 А > рабочего тока
+    double ikz = 0.0;
+    for (const auto& h : meta.hudValues)
+        if (h.first == "Ikz") ikz = h.second;
+    CHECK(ikz == doctest::Approx(12.0).epsilon(1e-12));
+    CHECK(ikz > ve[1]);
+
+    // источники: фазы ε₁ → ε₁+ε₂ → ε₁−ε₂, r складывается
+    scenes::DcBatteriesParams pb;   // 9 В, 3 В, r=0.5, R=5
+    World wb; auto mb = scenes::buildDcBatteries(wb, pb);
+    CHECK(mb.id == "dc_batteries");
+    const auto v1 = mb.frameValues({}, 1.0);
+    CHECK(v1[0] == doctest::Approx(9.0).epsilon(1e-12));
+    CHECK(v1[1] == doctest::Approx(9.0 / 5.5).epsilon(1e-12));
+    const auto v2 = mb.frameValues({}, 4.0);
+    CHECK(v2[0] == doctest::Approx(12.0).epsilon(1e-12));
+    CHECK(v2[1] == doctest::Approx(12.0 / 6.0).epsilon(1e-12));
+    const auto v3 = mb.frameValues({}, 7.5);
+    CHECK(v3[0] == doctest::Approx(6.0).epsilon(1e-12));
+    CHECK(v3[1] == doctest::Approx(6.0 / 6.0).epsilon(1e-12));
+    // U_кл = ε − I·r_фазы на всех фазах
+    for (double t : {0.5, 3.5, 6.5}) {
+        const auto v = mb.frameValues({}, t);
+        const double rIn = t < 3.0 ? 0.5 : 1.0;
+        CHECK(v[2] == doctest::Approx(v[0] - v[1] * rIn)
+                                    .epsilon(1e-12));
+    }
+}
+
+TEST_CASE("Джоуль–Ленц R = R₀(1+αΔT); энергобаланс P_max = ε²/4r; m = kIt") {
+    using namespace phys;
+    scenes::DcJouleParams p;   // U=6, R0=10, α=0.0045
+    World w; auto meta = scenes::buildDcJoule(w, p);
+    CHECK(meta.id == "dc_joule");
+    double Tprev = 20.0, Qprev = 0.0;
+    for (double t = 0.5; t <= 8.0; t += 0.5) {
+        const auto v = meta.frameValues({}, t);
+        CHECK(v[0] > Tprev);            // греется
+        CHECK(v[3] > Qprev);            // Q накапливается
+        Tprev = v[0]; Qprev = v[3];
+        // R растёт с T по формуле — на каждом кадре
+        CHECK(v[2] == doctest::Approx(
+                  10.0 * (1.0 + 0.0045 * (v[0] - 20.0)))
+                                    .epsilon(1e-12));
+        CHECK(v[1] == doctest::Approx(6.0 / v[2]).epsilon(1e-12));
+    }
+    const auto ve = meta.frameValues({}, 8.0);
+    CHECK(ve[0] > 25.0);
+    double Qmax = 0.0;
+    for (const auto& h : meta.hudValues)
+        if (h.first == "Qmax") Qmax = h.second;
+    CHECK(Qmax == doctest::Approx(6.0 * 6.0 / 10.0 * 8.0)
+                               .epsilon(1e-12));
+    CHECK(ve[3] < Qmax);   // R рос → Q меньше максимума U²t/R₀
+
+    // энергобаланс: P(R) — колокол, максимум ε²/4r при R = r
+    scenes::DcBalanceParams pb;   // ε=10, r=2
+    World wb; auto mb = scenes::buildDcBalance(wb, pb);
+    CHECK(mb.id == "dc_balance");
+    double Pmax = 0.0, RatMax = 0.0;
+    for (double t = 0.5; t <= 8.0; t += 0.25) {
+        const auto v = mb.frameValues({}, t);
+        CHECK(v[1] == doctest::Approx(
+                  100.0 * v[0] / ((v[0] + 2.0) * (v[0] + 2.0)))
+                                    .epsilon(1e-12));
+        // полная = полезная + потери = Iε = ε²/(R+r)
+        CHECK(v[1] + v[2] == doctest::Approx(v[3]).epsilon(1e-12));
+        CHECK(v[3] == doctest::Approx(
+                  100.0 / (v[0] + 2.0)).epsilon(1e-12));
+        CHECK(v[4] == doctest::Approx(v[0] / (v[0] + 2.0))
+                                    .epsilon(1e-12));    // η
+        if (v[1] > Pmax) { Pmax = v[1]; RatMax = v[0]; }
+    }
+    CHECK(Pmax == doctest::Approx(100.0 / 8.0).epsilon(0.005));
+    CHECK(RatMax == doctest::Approx(2.0).epsilon(0.02));
+
+    // электролиз: m = kIt линейно
+    scenes::DcElectrolysisParams pe;   // k=0.33 мг/Кл, I=2 А
+    World we; auto me = scenes::buildDcElectrolysis(we, pe);
+    CHECK(me.id == "dc_electrolysis");
+    for (double t = 1.0; t <= 9.0; t += 1.0)
+        CHECK(me.frameValues({}, t)[0] ==
+              doctest::Approx(0.33 * 2.0 * t).epsilon(1e-12));
+}
+
+TEST_CASE("Газ: плато β = n/τ + γn², спад; вакуум: Ричардсон, реверс; приборы") {
+    using namespace phys;
+    scenes::DcGasParams p;   // β=40, τ=1, γ=0.01, tOff=4.55
+    World w; auto meta = scenes::buildDcGas(w, p);
+    CHECK(meta.id == "dc_gas");
+    // плато (3.85 с — ON): I = n/τ, стационар β = n/τ + γn²
+    const auto vOn = meta.frameValues({}, 3.85);
+    CHECK(vOn[1] == doctest::Approx(vOn[0] / 1.0).epsilon(1e-12));
+    CHECK(vOn[0] / 1.0 + 0.01 * vOn[0] * vOn[0] ==
+          doctest::Approx(40.0).epsilon(0.02));
+    const double nOn = vOn[0];
+    // после OFF — спад к нулю (рекомбинация + вынос)
+    const auto vEnd = meta.frameValues({}, 7.0);
+    CHECK(vEnd[0] < 0.5 * nOn);
+    CHECK(vEnd[0] > 0.0);
+    // монотонный рост до плато
+    double prev = 0.0;
+    for (double t = 0.25; t <= 4.5; t += 0.25) {
+        const auto v = meta.frameValues({}, t);
+        CHECK(v[0] >= prev - 1e-9);
+        prev = v[0];
+    }
+
+    // вакуумный диод: холодный → ноль, накал → ток, реверс → ноль
+    scenes::DcVacuumParams pv;   // In=2 А, фазы 2/7/9 с
+    World wv; auto mv = scenes::buildDcVacuum(wv, pv);
+    CHECK(mv.id == "dc_vacuum");
+    CHECK(mv.frameValues({}, 0.7)[2] < 1e-3);   // холодный
+    CHECK(mv.frameValues({}, 0.7)[1] > 0.0);    // Uₐ = +100 В
+    const double Ihot = mv.frameValues({}, 4.5)[2];
+    CHECK(Ihot > 1.0);                          // термоэмиссия
+    const auto vR = mv.frameValues({}, 7.6);
+    CHECK(vR[1] < 0.0);                         // реверс батареи
+    CHECK(vR[2] == 0.0);                        // заперто
+    // Ричардсон: ток растёт с T резче линейного
+    const double I1 = mv.frameValues({}, 3.0)[2];
+    const double I2 = mv.frameValues({}, 5.0)[2];
+    const double T1 = mv.frameValues({}, 3.0)[0];
+    const double T2 = mv.frameValues({}, 5.0)[0];
+    CHECK(I2 > I1 * 1.5);
+    CHECK(T2 > T1);
+
+    // приборы: шунтирование плохим вольтметром, идеальный — правда
+    scenes::DcMetersParams pm;   // U=10, R=100, RA=10
+    World wm; auto mm = scenes::buildDcMeters(wm, pm);
+    CHECK(mm.id == "dc_meters");
+    const double Uist = 10.0 * 100.0 / 110.0;
+    for (double t : {0.7, 2.7, 5.3}) {
+        const auto v = mm.frameValues({}, t);
+        CHECK(v[1] == doctest::Approx(Uist).epsilon(1e-12));
+        CHECK(v[2] == doctest::Approx(
+                  (Uist - v[0]) / Uist * 100.0).epsilon(1e-9));
+    }
+    const double RV1 = 10.0, Rp = 100.0 * RV1 / (100.0 + RV1);
+    CHECK(mm.frameValues({}, 0.7)[0] ==
+          doctest::Approx(10.0 * Rp / (10.0 + Rp)).epsilon(1e-12));
+    CHECK(mm.frameValues({}, 0.7)[2] > 10.0);   // ошибка > 10%
+    // R_V = 1 МОм: почти без шунтирования
+    const auto v3 = mm.frameValues({}, 5.3);
+    CHECK(v3[0] == doctest::Approx(v3[1]).epsilon(0.002));
+}

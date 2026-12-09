@@ -117,6 +117,10 @@ SCENES = uniform avg_speed accel decel uturn free_fall horiz_throw \
 	td_first_law td_adiabat td_cycle td_second \
 	el_coulomb el_contact el_field el_uniform \
 	el_energy el_battery el_sphere \
+	dc_current dc_density dc_resistance dc_ohm \
+	dc_series dc_parallel dc_full dc_batteries \
+	dc_joule dc_balance dc_electrolysis dc_gas \
+	dc_vacuum dc_meters \
 	angled_throw river_crossing circular stars oscillator ballistics
 
 viewer: $(CLI)

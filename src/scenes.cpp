@@ -1381,6 +1381,35 @@ bool buildScene(const std::string& id, const std::map<std::string, double>& para
         meta = buildElBattery(world, makeElBatteryParams(params));
     } else if (id == "el_sphere") {
         meta = buildElSphere(world, makeElSphereParams(params));
+    } else if (id == "dc_current") {
+        meta = buildDcCurrent(world, makeDcCurrentParams(params));
+    } else if (id == "dc_density") {
+        meta = buildDcDensity(world, makeDcDensityParams(params));
+    } else if (id == "dc_resistance") {
+        meta = buildDcResistance(world, makeDcResistanceParams(params));
+    } else if (id == "dc_ohm") {
+        meta = buildDcOhm(world, makeDcOhmParams(params));
+    } else if (id == "dc_series") {
+        meta = buildDcSeries(world, makeDcSeriesParams(params));
+    } else if (id == "dc_parallel") {
+        meta = buildDcParallel(world, makeDcParallelParams(params));
+    } else if (id == "dc_full") {
+        meta = buildDcFull(world, makeDcFullParams(params));
+    } else if (id == "dc_batteries") {
+        meta = buildDcBatteries(world, makeDcBatteriesParams(params));
+    } else if (id == "dc_joule") {
+        meta = buildDcJoule(world, makeDcJouleParams(params));
+    } else if (id == "dc_balance") {
+        meta = buildDcBalance(world, makeDcBalanceParams(params));
+    } else if (id == "dc_electrolysis") {
+        meta = buildDcElectrolysis(
+            world, makeDcElectrolysisParams(params));
+    } else if (id == "dc_gas") {
+        meta = buildDcGas(world, makeDcGasParams(params));
+    } else if (id == "dc_vacuum") {
+        meta = buildDcVacuum(world, makeDcVacuumParams(params));
+    } else if (id == "dc_meters") {
+        meta = buildDcMeters(world, makeDcMetersParams(params));
     } else if (id == "stars") {
         meta = buildBinaryStars(world, makeStarsParams(params));
     } else if (id == "oscillator") {
