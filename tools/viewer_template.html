@@ -1293,6 +1293,8 @@ function draw() {
     hydroOverlays.push(() => drawElScene(scene, st, view, w, h));
   if (scene.section === "dc")
     hydroOverlays.push(() => drawDcScene(scene, st, view, w, h));
+  if (scene.section === "mg")
+    hydroOverlays.push(() => drawMgScene(scene, st, view, w, h));
 
   // ---------- Статика: «мебель» сцены (за телами) ----------
   // Криволинейные дорожки (три вида равновесия): параболы + штриховка
@@ -1639,6 +1641,10 @@ function draw() {
     // (diesAt) — не рисуем (позиция в кадрах остаётся для рамки/графиков)
     if (bm.bornAt > 0 && st.t < bm.bornAt - 1e-9) return;
     if (bm.diesAt > 0 && st.t >= bm.diesAt - 1e-9) return;
+    // Маркеры-декорации рамки вида (block без подписи, радиус ~0 —
+    // модельные сцены dc/el/td/mg): не рисуем — иначе серая крапинка
+    if (bm.shape === "block" && !bm.label && bm.radius <= 0.02) return;
+
     const p = project(st.bodies[bi], view, w, h);
     // Точка тела — одинаковый ЭКРАННЫЙ размер на любом масштабе:
     // физический радиус × масштаб давал на крупных сценах (падение с
@@ -3040,11 +3046,16 @@ function drawHydroPanel(scene, w, h) {
   ectx.stroke();
   // текущие значения — секундомер урока
   const kk = Math.min(n - 1, Math.round(state.frame));
-  $("einfo").innerHTML = series.map(s =>
-    `<span style="color:${s.color}">— ${s.lbl}(t)</span><br>` +
-    `${s.lbl} = ${Math.abs(s.arr[kk]) >= 100 ? s.arr[kk].toFixed(0)
-      : s.arr[kk].toFixed(2)} ${units.replace(/^[A-Za-zА-Яа-я_]+, /, "")}`
-  ).join("<br>") + `<br>t = ${fr[kk][0].toFixed(2)} с`;
+  // серия может быть КОРОЧЕ прогона (mg_field: срез текущей
+  // фазы) — берём последний доступный элемент среза
+  $("einfo").innerHTML = series.map(s => {
+    const av = s.arr[(s.at !== undefined ? Math.min(s.at, s.arr.length - 1)
+                                          : Math.min(kk, s.arr.length - 1))];
+    return `<span style="color:${s.color}">— ${s.lbl}(t)</span><br>` +
+    `${s.lbl} = ${Math.abs(av) >= 100 ? av.toFixed(0) : av.toFixed(2)} ` +
+    `${s.u !== undefined ? s.u
+                         : units.replace(/^[A-Za-zА-Яа-я_]+, /, "")}`;
+  }).join("<br>") + `<br>t = ${fr[kk][0].toFixed(2)} с`;
 }
 
 function drawMomentsPanel(scene, w, h) {
@@ -4972,11 +4983,16 @@ function tdSeriesPlot(scene, series, units, w, h) {
   ectx.moveTo(kx, mT); ectx.lineTo(kx, mT + ph);
   ectx.stroke();
   const kk = Math.min(n - 1, Math.round(state.frame));
-  $("einfo").innerHTML = series.map(s =>
-    `<span style="color:${s.color}">— ${s.lbl}(t)</span><br>` +
-    `${s.lbl} = ${Math.abs(s.arr[kk]) >= 100 ? s.arr[kk].toFixed(0)
-      : s.arr[kk].toFixed(2)} ${units.replace(/^[A-Za-zА-Яа-я_]+, /, "")}`
-  ).join("<br>") + `<br>t = ${fr[kk][0].toFixed(2)} с`;
+  // серия может быть КОРОЧЕ прогона (mg_field: срез текущей
+  // фазы) — берём последний доступный элемент среза
+  $("einfo").innerHTML = series.map(s => {
+    const av = s.arr[(s.at !== undefined ? Math.min(s.at, s.arr.length - 1)
+                                          : Math.min(kk, s.arr.length - 1))];
+    return `<span style="color:${s.color}">— ${s.lbl}(t)</span><br>` +
+    `${s.lbl} = ${Math.abs(av) >= 100 ? av.toFixed(0) : av.toFixed(2)} ` +
+    `${s.u !== undefined ? s.u
+                         : units.replace(/^[A-Za-zА-Яа-я_]+, /, "")}`;
+  }).join("<br>") + `<br>t = ${fr[kk][0].toFixed(2)} с`;
 }
 
 
@@ -5523,9 +5539,12 @@ function drawElScene(scene, st, view, w, h) {
 // XY-панель: измеренный путь + пунктир-теория + точка (как drawTdState,
 // но теория опциональна и путь может ЗАКРАШИВАТЬСЯ — работа = энергия).
 function drawElXY(scene, xArr, yArr, theory, xl, yl, tLbl, fillArea,
-                  w, h, info) {
+                  w, h, info, at) {
   const n = scene.frames.length;
   const kk = Math.min(n - 1, Math.round(state.frame));
+  // «at» — индекс текущей точки в ПЕРЕДАННЫХ массивах (срез фазы
+  // mg_field короче прогона: без него кривая жалась к левому краю)
+  const cur = at === undefined ? kk : Math.min(at, xArr.length - 1);
   // Ось X — и В МИНУС: ВАХ с реверсом тока идёт по U < 0 (раньше
   // точки с x<0 уезжали за левый край поля). Положительные ряды
   // дают xBot = 0 — поведение прежнее.
@@ -5558,8 +5577,8 @@ function drawElXY(scene, xArr, yArr, theory, xl, yl, tLbl, fillArea,
     ectx.fillStyle = "rgba(255,209,102,0.16)";
     ectx.beginPath();
     ectx.moveTo(X(0), Y(yBot));
-    for (let q = 0; q <= kk; q++) ectx.lineTo(X(xArr[q]), Y(yArr[q]));
-    ectx.lineTo(X(xArr[kk]), Y(yBot));
+    for (let q = 0; q <= cur; q++) ectx.lineTo(X(xArr[q]), Y(yArr[q]));
+    ectx.lineTo(X(xArr[cur]), Y(yBot));
     ectx.closePath();
     ectx.fill();
   }
@@ -5584,16 +5603,16 @@ function drawElXY(scene, xArr, yArr, theory, xl, yl, tLbl, fillArea,
   ectx.strokeStyle = "#5aa8e8";
   ectx.lineWidth = 2 * devicePixelRatio;
   ectx.beginPath();
-  for (let q = 0; q <= kk; q++)
+  for (let q = 0; q <= cur; q++)
     q ? ectx.lineTo(X(xArr[q]), Y(yArr[q]))
       : ectx.moveTo(X(xArr[q]), Y(yArr[q]));
   ectx.stroke();
   ectx.restore();
   // текущая точка — центр клампится в поле графика (никогда не
   // «уезжает за график», даже если масштаб на грани)
-  const dX = Math.min(Math.max(X(xArr[kk]), mL + 4 * devicePixelRatio),
+  const dX = Math.min(Math.max(X(xArr[cur]), mL + 4 * devicePixelRatio),
                       mL + pw - 4 * devicePixelRatio);
-  const dY = Math.min(Math.max(Y(yArr[kk]), mT + 4 * devicePixelRatio),
+  const dY = Math.min(Math.max(Y(yArr[cur]), mT + 4 * devicePixelRatio),
                       mT + ph - 4 * devicePixelRatio);
   ectx.fillStyle = "#e8f1ff";
   ectx.strokeStyle = "#5aa8e8";
@@ -5661,8 +5680,8 @@ function drawElXY(scene, xArr, yArr, theory, xl, yl, tLbl, fillArea,
                 mT + 8 * devicePixelRatio);
   // текущие значения — в #einfo (что именно на графике СЕЙЧАС)
   elInfo(scene, info || [
-    [xl.replace(", ", ""), xArr[kk], "#5aa8e8"],
-    [yl.replace(", ", ""), yArr[kk], "#5aa8e8"],
+    [xl.replace(", ", ""), xArr[cur], "#5aa8e8"],
+    [yl.replace(", ", ""), yArr[cur], "#5aa8e8"],
   ]);
 }
 
@@ -5828,6 +5847,1053 @@ function drawElPanel(scene, w, h) {
         lbl: "∞₂", dash: true },
     ];
     units = "мКл";
+  } else return;
+  tdSeriesPlot(scene, series, units, w, h);
+}
+
+// ---------- Магнетизм: схемы и поля (раздел mg) ----
+// Все сцены — модельные: физика в каналах кадра (scene.frameVals),
+// здесь — рисунки по мировым координатам (рамка x 0.3..4.9,
+// y 0.3..3.1): поле ⊗/⊙, полюса N/S, векторы сил, схемы RL-цепи.
+function drawMgScene(scene, st, view, w, h) {
+  const hud = (scene.hydro && scene.hydro.hud) || scene.hud || {};
+  const P = (x, y) => project([x, y], view, w, h);
+  const t = st.t;
+  const idx = Math.min(scene.frames.length - 1, Math.round(state.frame));
+  const fv = (scene.frameVals && scene.frameVals[idx]) || [];
+  const val = i => +fv[i] || 0;
+  const dp = devicePixelRatio;
+
+  // ---- примитивы ----
+  const wireCol = "#5268a0";
+  const wire = (x0, y0, x1, y1) => {
+    const a = P(x0, y0), b = P(x1, y1);
+    ctx.strokeStyle = wireCol;
+    ctx.lineWidth = 1.8 * dp;
+    ctx.beginPath();
+    ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]);
+    ctx.stroke();
+  };
+  const wloop = pts => {
+    for (let q = 1; q < pts.length; q++)
+      wire(pts[q - 1][0], pts[q - 1][1], pts[q][0], pts[q][1]);
+  };
+  const dot = (x, y) => {
+    const p = P(x, y);
+    ctx.fillStyle = "#8fa3d9";
+    ctx.beginPath();
+    ctx.arc(p[0], p[1], 3.2 * dp, 0, Math.PI * 2);
+    ctx.fill();
+  };
+  // вектор-стрелка в мире: (x0,y0)→(x1,y1), толщина px
+  const arrow = (x0, y0, x1, y1, col, lw) => {
+    const a = P(x0, y0), b = P(x1, y1);
+    const L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (L < 8 * dp) return;
+    const ang = Math.atan2(b[1] - a[1], b[0] - a[0]);
+    ctx.strokeStyle = col;
+    ctx.fillStyle = col;
+    ctx.lineWidth = lw || 2.6 * dp;
+    ctx.beginPath();
+    ctx.moveTo(a[0], a[1]);
+    ctx.lineTo(b[0] - 9 * dp * Math.cos(ang),
+               b[1] - 9 * dp * Math.sin(ang));
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(b[0], b[1]);
+    ctx.lineTo(b[0] - 11 * dp * Math.cos(ang - 0.44),
+               b[1] - 11 * dp * Math.sin(ang - 0.44));
+    ctx.lineTo(b[0] - 11 * dp * Math.cos(ang + 0.44),
+               b[1] - 11 * dp * Math.sin(ang + 0.44));
+    ctx.closePath();
+    ctx.fill();
+  };
+  // дуговая стрелка (направление вращения/тока)
+  const arcArrow = (x, y, r, a0, a1, col, lw) => {
+    const c = P(x, y), rr = r *
+      Math.abs(P(1, 0)[0] - P(0, 0)[0]);
+    if (rr < 6 * dp) return;
+    ctx.strokeStyle = col;
+    ctx.lineWidth = lw || 2 * dp;
+    ctx.beginPath();
+    ctx.arc(c[0], c[1], rr, a0, a1);
+    ctx.stroke();
+    const hx = c[0] + rr * Math.cos(a1), hy = c[1] + rr * Math.sin(a1);
+    const tang = a1 + (a1 > a0 ? Math.PI / 2 : -Math.PI / 2);
+    ctx.fillStyle = col;
+    ctx.beginPath();
+    ctx.moveTo(hx + 8 * dp * Math.cos(tang), hy + 8 * dp * Math.sin(tang));
+    ctx.lineTo(hx + 8 * dp * Math.cos(tang + 2.5), hy + 8 * dp * Math.sin(tang + 2.5));
+    ctx.lineTo(hx + 8 * dp * Math.cos(tang - 2.5), hy + 8 * dp * Math.sin(tang - 2.5));
+    ctx.closePath();
+    ctx.fill();
+  };
+  // символ поля: cross=true — ⊗ (от нас), false — ⊙ (к нам)
+  const fieldSym = (x, y, r, cross, alpha) => {
+    const p = P(x, y), rr = r * dp;
+    ctx.strokeStyle = `rgba(91,106,136,${alpha})`;
+    ctx.lineWidth = 1.4 * dp;
+    ctx.beginPath();
+    ctx.arc(p[0], p[1], rr, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    if (cross) {
+      ctx.moveTo(p[0] - rr * 0.6, p[1] - rr * 0.6);
+      ctx.lineTo(p[0] + rr * 0.6, p[1] + rr * 0.6);
+      ctx.moveTo(p[0] + rr * 0.6, p[1] - rr * 0.6);
+      ctx.lineTo(p[0] - rr * 0.6, p[1] + rr * 0.6);
+    } else {
+      ctx.arc(p[0], p[1], rr * 0.28, 0, Math.PI * 2);
+    }
+    ctx.stroke();
+  };
+  // сетка символов поля на прямоугольнике
+  const fieldGrid = (x0, y0, x1, y1, nx, ny, cross, alpha) => {
+    for (let q = 0; q < nx; q++)
+      for (let k = 0; k < ny; k++)
+        fieldSym(x0 + (x1 - x0) * (q + 0.5) / nx,
+                 y0 + (y1 - y0) * (k + 0.5) / ny, 5.5, cross, alpha);
+  };
+  // полюса магнита: N слева (красный), S справа (синий) + подписи
+  const polesNS = (x0, x1, y0, y1) => {
+    const pol = (x, lbl, col) => {
+      const p = P(x, (y0 + y1) / 2);
+      ctx.fillStyle = col + "33";
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 2 * dp;
+      const a = P(x, y1), b = P(x, y0);
+      const wd = Math.abs(P(0.3, 0)[0] - P(0, 0)[0]);
+      ctx.beginPath();
+      ctx.rect(p[0] - wd / 2, a[1], wd, b[1] - a[1]);
+      ctx.fill();
+      ctx.stroke();
+      placeLabel(lbl, col, p[0], p[1], 0, -1, 13);
+    };
+    pol(x0, "N", "#ff7b72");
+    pol(x1, "S", "#5aa8e8");
+    // линии поля между полюсами: →
+    const ys = [0.25, 0.5, 0.75].map(u => y0 + (y1 - y0) * u);
+    for (const yy of ys)
+      arrow(x0 + 0.1, yy, x1 - 0.28, yy, "rgba(122,132,158,0.85)", 1.6);
+  };
+  // ток по контуру: бегущие точки (как электроны dc, но белые)
+  const flowDots = (path, rate, speedScale, nEl) => {
+    if (!rate) return;
+    const pts = path.map(q => P(q[0], q[1]));
+    let L = 0;
+    for (let q = 1; q < pts.length; q++)
+      L += Math.hypot(pts[q][0] - pts[q - 1][0], pts[q][1] - pts[q - 1][1]);
+    if (L < 10) return;
+    const count = nEl || Math.max(6, Math.round(L / 44));
+    for (let q = 0; q < count; q++) {
+      const f = ((q / count + t * rate * speedScale) % 1 + 1) % 1;
+      const d = f * L;
+      let acc = 0, k = 1;
+      for (; k < pts.length; k++) {
+        const seg = Math.hypot(pts[k][0] - pts[k - 1][0],
+                               pts[k][1] - pts[k - 1][1]);
+        if (acc + seg >= d) break;
+        acc += seg;
+      }
+      const seg = Math.hypot(pts[k][0] - pts[k - 1][0],
+                             pts[k][1] - pts[k - 1][1]) || 1;
+      const u = (d - acc) / seg;
+      ctx.fillStyle = "rgba(232,241,255,0.92)";
+      ctx.beginPath();
+      ctx.arc(pts[k - 1][0] + (pts[k][0] - pts[k - 1][0]) * u,
+              pts[k - 1][1] + (pts[k][1] - pts[k - 1][1]) * u,
+              2.2 * dp, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  };
+  // заголовок-легенда внизу сцены
+  const cap = txt => placeLabel(txt, "#8b96b3",
+    P(2.6, 3.06)[0], P(2.6, 3.06)[1], 0, -1, 11.5);
+
+  // ============ Сила Ампера: F = BIl·sin α ============
+  if (scene.id === "mg_ampere") {
+    const B = hud.B || 0.5, Imax = hud.Imax || 4,
+          l = hud.l || 0.5, Fmax = B * Imax * l;
+    const F = val(0), I = val(1), al = val(2);
+    // поле ⊗ (от нас) — сеткой на всей области
+    fieldGrid(1.05, 0.62, 4.15, 2.72, 7, 4, true, 0.55);
+    placeLabel("B (от нас, ⊗)", "#8b96b3", P(1.35, 0.55)[0],
+               P(1.35, 0.55)[1], 0, -1, 11);
+    // провод с током: горизонтальный, медный
+    const yc = 1.62;
+    ctx.strokeStyle = "#d98c4a";
+    ctx.lineWidth = 5 * dp;
+    ctx.beginPath();
+    ctx.moveTo(P(1.05, yc)[0], P(1.05, yc)[1]);
+    ctx.lineTo(P(4.15, yc)[0], P(4.15, yc)[1]);
+    ctx.stroke();
+    // стрелка тока I → (длина ∝ току)
+    if (I > 0.02) {
+      const LI = 0.35 + 1.35 * I / Imax;
+      arrow(2.0 - LI / 2, yc - 0.2, 2.0 + LI / 2, yc - 0.2,
+            "#ff9d2e", 3);
+      placeLabel(`I = ${I.toFixed(1)} А`, "#ff9d2e",
+                 P(2.0, yc - 0.4)[0], P(2.0, yc - 0.4)[1], 0, -1, 11.5);
+    }
+    // сила Ампера: вертикальная стрелка из центра провода
+    const LF = 0.18 + 1.05 * F / Fmax;
+    const yF = 1.62 + (hud.rev ? -1 : 1) * 0.0; // реверс не используется
+    arrow(2.62, yF, 2.62, yF + LF, "#ff7b72", 3.4);
+    placeLabel(`F = BIl·sin α = ${F.toFixed(2)} Н`, "#ff7b72",
+               P(2.62, yF + LF)[0], P(2.62, yF + LF)[1], 0, -1, 12);
+    // угол и параметры
+    placeLabel(`α = ${al.toFixed(0)}°`, "#e8f1ff",
+               P(4.0, 1.06)[0], P(4.0, 1.06)[1], 0, -1, 12);
+    placeLabel(`B = ${B.toFixed(1)} Тл · l = ${l.toFixed(2)} м`,
+               "#8b96b3", P(4.0, 0.82)[0], P(4.0, 0.82)[1], 0, -1, 11);
+    // направление: правило левой руки
+    placeLabel("правило левой руки: B ⊗ в ладонь, пальцы по I → " +
+               "большой палец = F", "#5268a0", P(2.6, 2.95)[0],
+               P(2.6, 2.95)[1], 0, -1, 10.5);
+    const dur = scene.frames[scene.frames.length - 1][0];
+    const ph3 = dur / 3, ph6 = 2 * ph3;
+    cap(t < ph3 ? "фаза 1: свип тока — F растёт ЛИНЕЙНО (F ∝ I)" :
+        t < ph6 ? `фаза 2: α: 90°→0 — F спадает как sin α (провод к полю)` :
+        "фаза 3: свип поля — снова линейно (F ∝ B)");
+    return;
+  }
+
+  // ============ Рамка с током: M = BIS·sin α ============
+  if (scene.id === "mg_coil") {
+    const al = val(0), M = val(1);
+    const MM = hud.Mmax || 1.6;
+    polesNS(0.62, 4.58, 0.66, 2.72);
+    // рамка: вид сверху — «пластина» ⊥ нормали n; α — угол
+    // нормали к полю (→). Рамка длиной 2a вдоль своей плоскости.
+    const cx = 2.6, cy = 1.69, a = 0.62;
+    const th = (90 - al) * Math.PI / 180;  // угол пластины к вертикали
+    const ux = Math.cos(th), uy = Math.sin(th);
+    // пластина (рамка с ребра): линия толщиной, с «током» вдоль
+    ctx.strokeStyle = "#d98c4a";
+    ctx.lineWidth = 7 * dp;
+    ctx.beginPath();
+    ctx.moveTo(P(cx - a * ux, cy - a * uy)[0], P(cx - a * ux, cy - a * uy)[1]);
+    ctx.lineTo(P(cx + a * ux, cy + a * uy)[0], P(cx + a * ux, cy + a * uy)[1]);
+    ctx.stroke();
+    // ток по рамке (стрелка): вдоль пластины
+    const Isc = 0.3;
+    arrow(cx - a * ux * Isc, cy - a * uy * Isc,
+          cx + a * ux * Isc, cy + a * uy * Isc, "#ff9d2e", 2.4);
+    placeLabel(`I = ${hud.I || 2} А`, "#ff9d2e",
+               P(cx + a * ux * 0.62, cy + a * uy * 0.62)[0],
+               P(cx + a * ux * 0.62, cy + a * uy * 0.62)[1], 0, -1, 11);
+    // нормаль n к рамке (⟂ пластине)
+    const nx = -uy, ny = ux;
+    arrow(cx, cy, cx + 0.72 * nx, cy + 0.72 * ny, "#7ce38b", 2.6);
+    placeLabel("n", "#7ce38b",
+               P(cx + 0.86 * nx, cy + 0.86 * ny)[0],
+               P(cx + 0.86 * nx, cy + 0.86 * ny)[1], 0, -1, 12);
+    // момент: дуговая стрелка вокруг рамки, размер ∝ |M|
+    if (Math.abs(M) > 0.02) {
+      const dir = M > 0 ? -1 : 1;   // знак M задаёт направление
+      arcArrow(cx, cy, 0.95,
+               -Math.PI / 2, -Math.PI / 2 + dir * (0.5 + 1.7 * Math.abs(M) / MM),
+               "#ffd166", 2.4);
+      placeLabel(`M = ${M.toFixed(2)} мН·м`, "#ffd166",
+                 P(cx, cy - 1.32)[0], P(cx, cy - 1.32)[1], 0, -1, 11.5);
+    } else {
+      placeLabel("M ≈ 0 — рамка в равновесии (n ∥ B)", "#ffd166",
+                 P(cx, cy - 1.32)[0], P(cx, cy - 1.32)[1], 0, -1, 11.5);
+    }
+    placeLabel(`α = ${al.toFixed(0)}°`, "#e8f1ff",
+               P(3.95, 1.05)[0], P(3.95, 1.05)[1], 0, -1, 12);
+    placeLabel("p_m = NIS выстраивается вдоль B", "#5268a0",
+               P(2.6, 2.9)[0], P(2.6, 2.9)[1], 0, -1, 10.5);
+    cap("рамка колеблется к α = 0: нули M — в экстремумах α (см. панель)");
+    return;
+  }
+
+  // ============ Сила Лоренца: R = mv/qB, T = 2πm/qB ============
+  if (scene.id === "mg_lorentz") {
+    const R = val(0), T = val(1), v = val(2);      // R, T, v
+    const om = hud.omega || 1;
+    const cx = 2.6, cy = 1.7;
+    fieldGrid(0.75, 0.55, 4.45, 2.85, 8, 5, true, 0.4);
+    placeLabel("B (от нас, ⊗)", "#8b96b3", P(1.1, 0.48)[0],
+               P(1.1, 0.48)[1], 0, -1, 11);
+    // траектория: окружность текущего R (пунктир)
+    const Rw = Math.min(1.18, R * 0.4);
+    ctx.strokeStyle = "rgba(90,168,232,0.5)";
+    ctx.lineWidth = 1.6 * dp;
+    ctx.setLineDash([6 * dp, 5 * dp]);
+    ctx.beginPath();
+    ctx.arc(P(cx, cy)[0], P(cx, cy)[1],
+           Math.abs(P(1, 0)[0] - P(0, 0)[0]) * Rw, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    // частица: угол θ = ω·t — постоянная циклотронная частота
+    const th = om * t;
+    const px = cx + Rw * Math.cos(th), py = cy + Rw * Math.sin(th);
+    // радиус-вектор
+    wire(cx, cy, px, py);
+    // частица «+»
+    const pp = P(px, py);
+    ctx.fillStyle = "#ff7b72";
+    ctx.beginPath();
+    ctx.arc(pp[0], pp[1], 9 * dp, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = "#0f1527";
+    ctx.lineWidth = 2 * dp;
+    ctx.beginPath();
+    ctx.moveTo(pp[0] - 4.5 * dp, pp[1]); ctx.lineTo(pp[0] + 4.5 * dp, pp[1]);
+    ctx.moveTo(pp[0], pp[1] - 4.5 * dp); ctx.lineTo(pp[0], pp[1] + 4.5 * dp);
+    ctx.stroke();
+    // скорость (касательная) и сила Лоренца (к центру)
+    const tvx = -Math.sin(th), tvy = Math.cos(th);
+    const kV = 0.14 * v;
+    arrow(px, py, px + tvx * kV, py + tvy * kV, "#ffd166", 2.4);
+    placeLabel(`v = ${v.toFixed(1)} м/с`, "#ffd166",
+               P(px + tvx * (kV + 0.14), py + tvy * (kV + 0.14))[0],
+               P(px + tvx * (kV + 0.14), py + tvy * (kV + 0.14))[1], 0, -1, 11);
+    arrow(px, py, cx + (px - cx) * 0.42, cy + (py - cy) * 0.42,
+          "#5aa8e8", 2);
+    placeLabel("F_Л", "#5aa8e8",
+               P(cx + (px - cx) * 0.6, cy + (py - cy) * 0.6)[0],
+               P(cx + (px - cx) * 0.6, cy + (py - cy) * 0.6)[1],
+               0, -1, 10.5);
+    // подписи R и T
+    placeLabel(`R = mv/qB = ${R.toFixed(2)} м`, "#7ce38b",
+               P(4.15, 0.55)[0], P(4.15, 0.55)[1], 0, -1, 11.5);
+    placeLabel(`T = 2πm/qB = ${T.toFixed(2)} с`, "#e8f1ff",
+               P(4.15, 0.82)[0], P(4.15, 0.82)[1], 0, -1, 11.5);
+    placeLabel("— от v НЕ зависит", "#8b96b3",
+               P(4.15, 1.08)[0], P(4.15, 1.08)[1], 0, -1, 10.5);
+    cap("свип скорости: R растёт линейно, но ω = qB/m — постоянна (циклотрон)");
+    return;
+  }
+
+  // ============ Поле токов: провод → виток → соленоид ============
+  if (scene.id === "mg_field") {
+    const ph = val(2), Bdis = val(0), I = val(1);
+    const Imax = hud.Imax || 5;
+    const cx = 2.6, cy = 1.66;
+    const Iq = I / Imax;                     // 0..1 — доля тока
+    if (ph === 1) {
+      // прямой провод-СТЕРЖЕНЬ, наклонённый на 23.5° — как ОСЬ
+      // ЗЕМЛИ. Линии B повёрнуты корректно: это ЗАМКНУТЫЕ кольца
+      // ВОКРУГ провода (плоскости колец ⊥ ему), поэтому кольцо
+      // рисуем эллипсом, сплюснутым ВДОЛЬ провода — как парал-
+      // лели вокруг наклонной земной оси. Ток ⊗ ОТ НАС → по
+      // буравчику линии идут ПО ЧАСОВОЙ. Яркость колец ~ 1/r:
+      // у провода поле сильнее, вдали слабеет.
+      const TILT = 23.5 * Math.PI / 180;
+      const wx = Math.sin(TILT), wy = Math.cos(TILT);   // вдоль провода
+      const nx = Math.cos(TILT), ny = -Math.sin(TILT);   // ⊥ проводу
+      const rings = [0.42, 0.72, 1.02, 1.34];   // полуоси ⊥ проводу
+      const fade = [1.0, 0.78, 0.6, 0.46];
+      const ell = (a, phi) => {
+        const b = a * 0.42;                    // сплюснутость вдоль оси
+        return [cx + a * Math.cos(phi) * nx + b * Math.sin(phi) * wx,
+                cy + a * Math.cos(phi) * ny + b * Math.sin(phi) * wy];
+      };
+      for (let q = 0; q < rings.length; q++) {
+        const al = (0.2 + 0.72 * Iq) * fade[q];
+        ctx.strokeStyle = `rgba(90,168,232,${al})`;
+        ctx.lineWidth = 1.8 * dp;
+        ctx.beginPath();
+        for (let k = 0; k <= 72; k++) {
+          const p = P(...ell(rings[q], k / 72 * Math.PI * 2));
+          k ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]);
+        }
+        ctx.stroke();
+        // стрелки по кольцу — ПО ЧАСОВОЙ на экране (ток ⊗ от нас):
+        // движение в сторону убывания φ (голова при меньшем φ)
+        for (const phi of [0.3, 2.4, 4.5]) {
+          arrow(...ell(rings[q], phi + 0.5), ...ell(rings[q], phi),
+                `rgba(90,168,232,${Math.min(1, al + 0.28)})`, 1.8);
+        }
+      }
+      // провод-стержень (наклон 23.5°, как ось Земли), поверх колец
+      ctx.strokeStyle = "#d98c4a";
+      ctx.lineWidth = 6 * dp;
+      const w0 = P(cx - wx, cy - wy), w1 = P(cx + wx, cy + wy);
+      ctx.beginPath();
+      ctx.moveTo(w0[0], w0[1]);
+      ctx.lineTo(w1[0], w1[1]);
+      ctx.stroke();
+      // сечение провода ⊗ (ток от нас) в центре
+      const wc = P(cx, cy), wr = 10 * dp;
+      ctx.fillStyle = "#d98c4a";
+      ctx.beginPath();
+      ctx.arc(wc[0], wc[1], wr, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = "#1a2233";
+      ctx.lineWidth = 2.2 * dp;
+      ctx.beginPath();
+      ctx.moveTo(wc[0] - wr * 0.55, wc[1] - wr * 0.55);
+      ctx.lineTo(wc[0] + wr * 0.55, wc[1] + wr * 0.55);
+      ctx.moveTo(wc[0] + wr * 0.55, wc[1] - wr * 0.55);
+      ctx.lineTo(wc[0] - wr * 0.55, wc[1] + wr * 0.55);
+      ctx.stroke();
+      placeLabel("I ⊗ — ток от нас (в экран)", "#ff9d2e",
+                 P(cx, 0.44)[0], P(cx, 0.44)[1], 0, -1, 11.5);
+      // зонд: точка на третьем кольце
+      const zq = ell(1.02, 0.6), zp = P(zq[0], zq[1]);
+      ctx.fillStyle = "#7ce38b";
+      ctx.beginPath();
+      ctx.arc(zp[0], zp[1], 4 * dp, 0, Math.PI * 2);
+      ctx.fill();
+      placeLabel(`зонд (r = ${hud.rProbe || 1} см): B = ${Bdis.toFixed(1)} мкТл`,
+                 "#7ce38b", P(2.6, 2.98)[0], P(2.6, 2.98)[1], 0, -1, 11.5);
+      cap("провод наклонён (23.5° — как ось Земли): линии B — кольца ВОКРУГ него, по часовой; B ~ 1/r");
+    } else if (ph === 2) {
+      // виток: эллипс + ток против час. → внутри поле ↑
+      ctx.strokeStyle = "#d98c4a";
+      ctx.lineWidth = 4.5 * dp;
+      ctx.beginPath();
+      ctx.ellipse(P(cx, cy)[0], P(cx, cy)[1],
+                  0.52 * Math.abs(P(1, 0)[0] - P(0, 0)[0]),
+                  0.34 * Math.abs(P(1, 0)[0] - P(0, 0)[0]),
+                  0, 0, Math.PI * 2);
+      ctx.stroke();
+      arcArrow(cx, cy, 0.44, -2.2, -1.4, "#ff9d2e", 2.2);
+      placeLabel(`I = ${I.toFixed(1)} А`, "#ff9d2e",
+                 P(cx + 0.72, cy + 0.1)[0], P(cx + 0.72, cy + 0.1)[1],
+                 0, -1, 11.5);
+      // линии через центр: вверх внутри, замыкание по бокам
+      const al = 0.25 + 0.7 * Iq;
+      for (const dx of [-0.2, 0.2]) {
+        arrow(cx + dx, cy - 0.32, cx + dx, cy + 0.3,
+              `rgba(90,168,232,${al + 0.2})`, 2);
+      }
+      ctx.strokeStyle = `rgba(90,168,232,${al})`;
+      ctx.lineWidth = 1.6 * dp;
+      ctx.beginPath();
+      const c0 = P(cx, cy);
+      const rx = Math.abs(P(1, 0)[0] - P(0, 0)[0]);
+      ctx.arc(c0[0] - rx * 0.78, c0[1], rx * 0.55, -1.2, 1.2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(c0[0] + rx * 0.78, c0[1], rx * 0.55,
+              Math.PI - 1.2, Math.PI + 1.2);
+      ctx.stroke();
+      placeLabel(`центр витка: B_ц = μ₀I/2R = ${Bdis.toFixed(1)} мкТл`,
+                 "#7ce38b", P(2.6, 2.98)[0], P(2.6, 2.98)[1], 0, -1, 11.5);
+      cap("виток: линии проходят через центр — внутри поле ↑ (буравчик)");
+    } else {
+      // соленоид: 9 витков + сердечник + однородное поле внутри
+      const sx0 = 1.55, sx1 = 3.65, sy0 = 1.22, sy1 = 2.1;
+      // сердечник
+      const c0 = P(sx0 - 0.25, sy1), c1 = P(sx1 + 0.25, sy0);
+      ctx.fillStyle = "rgba(122,130,150,0.35)";
+      ctx.strokeStyle = "#7a8296";
+      ctx.lineWidth = 1.4 * dp;
+      ctx.beginPath();
+      ctx.rect(c0[0], c1[1], c1[0] - c0[0], c0[1] - c1[1]);
+      ctx.fill();
+      ctx.stroke();
+      placeLabel(`сердечник μ = ${hud.mu || 500}`, "#7a8296",
+                 P(2.6, sy1 + 0.16)[0], P(2.6, sy1 + 0.16)[1], 0, 1, 10.5);
+      // витки
+      ctx.strokeStyle = "#d98c4a";
+      ctx.lineWidth = 3.2 * dp;
+      const nTurn = 9;
+      for (let q = 0; q < nTurn; q++) {
+        const xx = sx0 + (sx1 - sx0) * q / (nTurn - 1);
+        ctx.beginPath();
+        ctx.ellipse(P(xx, (sy0 + sy1) / 2)[0],
+                    P(xx, (sy0 + sy1) / 2)[1],
+                    0.055 * Math.abs(P(1, 0)[0] - P(0, 0)[0]),
+                    (sy1 - sy0) / 2 * Math.abs(P(1, 0)[0] - P(0, 0)[0]),
+                    0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      // ток по катушке: стрелки на левом/правом торцах
+      arrow(sx0, sy0 - 0.24, sx0 + 0.12, sy0 - 0.24, "#ff9d2e", 2.2);
+      arrow(sx1 - 0.12, sy1 + 0.28, sx1, sy1 + 0.28, "#ff9d2e", 2.2);
+      placeLabel(`I = ${I.toFixed(1)} А`, "#ff9d2e",
+                 P(sx0, sy0 - 0.52)[0], P(sx0, sy0 - 0.52)[1], 0, -1, 11);
+      // однородное поле внутри: →
+      const al = 0.3 + 0.65 * Iq;
+      for (const yy of [1.45, 1.66, 1.87]) {
+        arrow(sx0 + 0.12, yy, sx1 - 0.3, yy,
+              `rgba(90,168,232,${al + 0.25})`, 2.4);
+      }
+      placeLabel("B — однородно", "#5aa8e8",
+                 P(2.6, 1.03)[0], P(2.6, 1.03)[1], 0, -1, 11);
+      // замыкание снаружи: дуги сверху и снизу
+      ctx.strokeStyle = `rgba(90,168,232,${al})`;
+      ctx.lineWidth = 1.6 * dp;
+      const rx = Math.abs(P(1, 0)[0] - P(0, 0)[0]);
+      const cc = P(2.6, 1.66);
+      ctx.beginPath();
+      ctx.arc(cc[0], cc[1], rx * 1.28, Math.PI * 1.15, Math.PI * 1.85);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(cc[0], cc[1], rx * 1.28, Math.PI * 0.15, Math.PI * 0.85);
+      ctx.stroke();
+      placeLabel(`внутри: B = μ₀nI·μ = ${Bdis.toFixed(0)} мТл`,
+                 "#7ce38b", P(2.6, 2.98)[0], P(2.6, 2.98)[1], 0, -1, 11.5);
+      cap("соленоид с сердечником: внутри B = μ₀nI·μ — электромагнит");
+    }
+    return;
+  }
+
+  // ============ Токи взаимодействуют: F/l = μ₀I₁I₂/2πd ============
+  if (scene.id === "mg_wires") {
+    const F = val(0), d = val(1), sign = val(2);   // мН/м, см, ±1
+    const Fmax = hud.Fmax || 0.15;
+    const dW = d * 0.22;                            // см → мир
+    const cx = 2.6;
+    const x1 = cx - dW / 2, x2 = cx + dW / 2;
+    // провода вертикальные
+    for (const [x, lbl] of [[x1, "I₁"], [x2, "I₂"]]) {
+      ctx.strokeStyle = "#d98c4a";
+      ctx.lineWidth = 5 * dp;
+      ctx.beginPath();
+      ctx.moveTo(P(x, 0.62)[0], P(x, 0.62)[1]);
+      ctx.lineTo(P(x, 2.78)[0], P(x, 2.78)[1]);
+      ctx.stroke();
+    }
+    // токи: фаза 1 — оба ↑; фаза 2 — второй ↓
+    arrow(x1, 1.1, x1, 1.62, "#ff9d2e", 2.8);
+    if (sign > 0) arrow(x2, 1.1, x2, 1.62, "#ff9d2e", 2.8);
+    else arrow(x2, 1.62, x2, 1.1, "#ff9d2e", 2.8);
+    placeLabel(`I₁ = ${hud.I || 5} А`, "#ff9d2e",
+               P(x1 - 0.34, 1.36)[0], P(x1 - 0.34, 1.36)[1], 0, -1, 11.5);
+    placeLabel(`I₂ = ${hud.I || 5} А${sign < 0 ? " (развернут)" : ""}`,
+               "#ff9d2e", P(x2 + 0.4, 1.36)[0], P(x2 + 0.4, 1.36)[1],
+               0, -1, 11.5);
+    // силы: притяжение (→ ←) или отталкивание (← →)
+    const LF = 0.2 + 0.75 * Math.min(1, F / Fmax);
+    if (sign > 0) {
+      arrow(x1 + 0.06, 2.22, x1 + 0.06 + LF, 2.22, "#ff7b72", 3);
+      arrow(x2 - 0.06, 2.22, x2 - 0.06 - LF, 2.22, "#ff7b72", 3);
+    } else {
+      arrow(x1 - 0.06, 2.22, x1 - 0.06 - LF, 2.22, "#ff7b72", 3);
+      arrow(x2 + 0.06, 2.22, x2 + 0.06 + LF, 2.22, "#ff7b72", 3);
+    }
+    placeLabel(`F/l = μ₀I₁I₂/2πd = ${F.toFixed(3)} мН/м`, "#ff7b72",
+               P(cx, 2.5)[0], P(cx, 2.5)[1], 0, -1, 12);
+    // расстояние d — размерная линия
+    ctx.strokeStyle = "rgba(139,150,179,0.8)";
+    ctx.lineWidth = 1.2 * dp;
+    ctx.setLineDash([4 * dp, 4 * dp]);
+    ctx.beginPath();
+    ctx.moveTo(P(x1, 0.82)[0], P(x1, 0.82)[1]);
+    ctx.lineTo(P(x2, 0.82)[0], P(x2, 0.82)[1]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    arrow(x1, 0.82, x1 + 0.12, 0.82, "#8b96b3", 1.4);
+    arrow(x2, 0.82, x2 - 0.12, 0.82, "#8b96b3", 1.4);
+    placeLabel(`d = ${d.toFixed(1)} см`, "#8b96b3", P(cx, 0.66)[0],
+               P(cx, 0.66)[1], 0, -1, 11.5);
+    cap(sign > 0
+      ? "сонаправленные токи: ПРИТЯГИВАЮТСЯ (d ↓, F ~ 1/d ↑)"
+      : "встречные токи: ОТТАЛКИВАЮТСЯ (d ↑, F ↓)");
+    return;
+  }
+
+  // ============ Магнитный поток: Φ = NBS·cos ωt ============
+  if (scene.id === "mg_flux") {
+    const Phi = val(0), emf = val(1);
+    const PhM = hud.PhM || 0.1;
+    // θ(t) = ∫ω dt — численно по каналам кадров
+    let th = 0;
+    for (let k = 1; k <= idx; k++) {
+      const dtF = (scene.frames[k][0] - scene.frames[k - 1][0]) || 1 / 60;
+      const omK = (scene.frameVals[k] || [])[2] || 0;
+      th += omK * dtF;
+    }
+    polesNS(0.66, 4.54, 0.72, 2.66);
+    // рамка: вид сверху — «пластина» сжимается как |cos θ|
+    const cx = 2.6, cy = 1.69, a = 0.78, bH = 0.55;
+    const ct = Math.cos(th);
+    const wNow = a * Math.abs(ct) + 0.045;
+    // рамка (две линии — толщина) + глубинная грань
+    ctx.strokeStyle = "#d98c4a";
+    ctx.lineWidth = 4.5 * dp;
+    ctx.beginPath();
+    ctx.moveTo(P(cx - wNow, cy - bH)[0], P(cx - wNow, cy - bH)[1]);
+    ctx.lineTo(P(cx - wNow, cy + bH)[0], P(cx - wNow, cy + bH)[1]);
+    ctx.stroke();
+    ctx.lineWidth = 2.4 * dp;
+    ctx.strokeStyle = "rgba(217,140,74,0.55)";
+    ctx.beginPath();
+    ctx.moveTo(P(cx + wNow, cy - bH)[0], P(cx + wNow, cy - bH)[1]);
+    ctx.lineTo(P(cx + wNow, cy + bH)[0], P(cx + wNow, cy + bH)[1]);
+    ctx.stroke();
+    ctx.lineWidth = 1.8 * dp;
+    wloop([[cx - wNow, cy - bH], [cx + wNow, cy - bH]]);
+    wloop([[cx - wNow, cy + bH], [cx + wNow, cy + bH]]);
+    // нормаль n к рамке
+    const sgn = ct >= 0 ? 1 : -1;
+    arrow(cx, cy, cx + sgn * 0.98, cy, "#7ce38b", 2.4);
+    placeLabel("n", "#7ce38b", P(cx + sgn * 1.12, cy)[0],
+               P(cx + sgn * 1.12, cy)[1], 0, -1, 12);
+    // ОСЬ ВРАЩЕНИЯ рамки — штриховая вертикаль через центр,
+    // перпендикулярна B: рамка крутится вокруг неё
+    ctx.strokeStyle = "rgba(139,150,179,0.85)";
+    ctx.lineWidth = 1.6 * dp;
+    ctx.setLineDash([7 * dp, 5 * dp]);
+    ctx.beginPath();
+    ctx.moveTo(P(cx, 0.8)[0], P(cx, 0.8)[1]);
+    ctx.lineTo(P(cx, 2.6)[0], P(cx, 2.6)[1]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    // цапфы-насечки на концах оси
+    for (const yy of [0.8, 2.6]) {
+      const a = P(cx - 0.1, yy), b = P(cx + 0.1, yy);
+      ctx.beginPath();
+      ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]);
+      ctx.stroke();
+    }
+    placeLabel("ось вращения рамки", "#8b96b3", P(cx, 2.74)[0],
+               P(cx, 2.74)[1], 0, -1, 11);
+    // стрелка вращения ω — вокруг оси
+    arcArrow(cx, cy - 0.62, 0.26, -0.4, 1.0, "#ffd166", 2);
+    placeLabel("ω", "#ffd166", P(cx - 0.42, cy - 0.62)[0],
+               P(cx - 0.42, cy - 0.62)[1], 0, -1, 12);
+    // показания
+    placeLabel(`Φ = NBS·cos θ = ${Phi.toFixed(3)} Вб`, "#5aa8e8",
+               P(2.6, 0.46)[0], P(2.6, 0.46)[1], 0, -1, 12);
+    placeLabel(`ε = −dΦ/dt = ${emf.toFixed(2)} В`, "#ff7b72",
+               P(2.6, 0.72)[0], P(2.6, 0.72)[1], 0, -1, 12);
+    placeLabel(`Φ_max = NBS = ${PhM.toFixed(2)} Вб · ε_max = NBSω`,
+               "#8b96b3", P(2.6, 2.92)[0], P(2.6, 2.92)[1], 0, -1, 11);
+    cap("генератор: нули ε — в экстремумах Φ (сдвиг π/2); фаза 2: ω ↑ → ε_max ∝ ω");
+    return;
+  }
+
+  // ============ Стержень с током: сила Ампера разгоняет ============
+  if (scene.id === "mg_rod") {
+    const v = val(0), I = val(1), F = val(2);
+    const vinf = hud.vinf || 8, F0 = hud.F0 || 0.18,
+          emf0 = hud.emf0 || 1.2;
+    // путь стержня: численный интеграл v по кадрам; масштаб —
+    // чтобы ПОЛНЫЙ прогон использовал всю длину рельсов
+    let path = 0, pathTot = 0;
+    for (let k = 1; k < scene.frames.length; k++) {
+      const dtF = (scene.frames[k][0] - scene.frames[k - 1][0]) || 1 / 60;
+      const vv = (scene.frameVals[k] || [])[0] || 0;
+      pathTot += vv * dtF;
+      if (k <= idx) path += vv * dtF;
+    }
+    const x0 = 1.95, x1 = 4.55;
+    const kX = pathTot > 1e-6 ? (x1 - x0 - 0.07) / pathTot : 0.1;
+    const xRod = Math.min(x1 - 0.07, x0 + path * kX);
+    // рельсы
+    const yT = 2.06, yB = 2.78;
+    wire(0.85, yT, 4.6, yT);
+    // нижний рельс — с разрывами под ключ и резистор
+    wire(0.85, yB, 1.26, yB);
+    wire(1.54, yB, 1.66, yB);
+    wire(1.92, yB, 4.6, yB);
+    // левая стойка: батарея в РАЗРЫВЕ провода (плюс сверху — ток
+    // по стойке вверх, по стержню вниз → сила Ампера вправо)
+    wire(0.85, yT, 0.85, 2.26);
+    wire(0.85, 2.58, 0.85, yB);
+    const bc = P(0.85, 2.42);
+    ctx.strokeStyle = "#8a94a6";
+    ctx.lineWidth = 2.6 * dp;
+    ctx.beginPath();
+    ctx.moveTo(bc[0] - 13 * dp, bc[1] - 7 * dp);
+    ctx.lineTo(bc[0] + 13 * dp, bc[1] - 7 * dp);
+    ctx.stroke();
+    ctx.lineWidth = 4.6 * dp;
+    ctx.beginPath();
+    ctx.moveTo(bc[0] - 8 * dp, bc[1] + 5 * dp);
+    ctx.lineTo(bc[0] + 8 * dp, bc[1] + 5 * dp);
+    ctx.stroke();
+    placeLabel("+", "#ff7b72", bc[0] + 20 * dp, bc[1] - 7 * dp, 0, -1, 11);
+    placeLabel(`ε₀ = ${emf0.toFixed(1)} В`, "#e8f1ff",
+               P(0.5, 2.42)[0], P(0.5, 2.42)[1], 0, -1, 10.5);
+    // ключ (замкнут) на нижнем рельсе
+    dot(1.26, yB); dot(1.54, yB);
+    ctx.strokeStyle = "#8a94a6";
+    ctx.lineWidth = 2.4 * dp;
+    const ka = P(1.26, yB), kb = P(1.54, yB);
+    ctx.beginPath();
+    ctx.moveTo(ka[0], ka[1]); ctx.lineTo(kb[0], kb[1]);
+    ctx.stroke();
+    placeLabel("ключ замкнут", "#8fa3d9", P(1.4, 2.98)[0],
+               P(1.4, 2.98)[1], 0, -1, 10.5);
+    // резистор R на нижнем рельсе
+    const rr = P(1.79, yB);
+    ctx.fillStyle = "rgba(255,209,102,0.16)";
+    ctx.strokeStyle = "#ffd166";
+    ctx.lineWidth = 2 * dp;
+    const rw = 14 * dp, rh = 8 * dp;
+    ctx.beginPath();
+    ctx.rect(rr[0] - rw, rr[1] - rh, rw * 2, rh * 2);
+    ctx.fill();
+    ctx.stroke();
+    placeLabel("R", "#ffd166", P(1.79, 2.58)[0], P(1.79, 2.58)[1],
+               0, -1, 11);
+    // стержень (вертикальный, скользит вправо)
+    ctx.strokeStyle = "#d98c4a";
+    ctx.lineWidth = 5.5 * dp;
+    ctx.beginPath();
+    ctx.moveTo(P(xRod, yT)[0], P(xRod, yT)[1]);
+    ctx.lineTo(P(xRod, yB)[0], P(xRod, yB)[1]);
+    ctx.stroke();
+    // ток в стержне — ВНИЗ НА ЭКРАНЕ (к меньшему y: I↓ × B⊗ → F →)
+    arrow(xRod, 2.6, xRod, 2.28, "#ff9d2e", 2.6);
+    // скорость → — ПОД рельсами, в своей полосе (подпись ниже
+    // стрелки, ничего не перекрывает; кончик клампится в кадр)
+    const vTip = Math.min(4.78, xRod + 0.25 + 0.8 * v / vinf);
+    arrow(xRod, 1.8, vTip, 1.8, "#ff9d2e", 3);
+    placeLabel(`v = ${v.toFixed(2)} м/с`, "#ff9d2e",
+               P(xRod + 0.12, 1.58)[0], P(xRod + 0.12, 1.58)[1],
+               0, -1, 11.5);
+    // сила Ампера → — МЕЖДУ рельсами у стержня (над сеткой ⊗),
+    // подпись — под стрелкой, в свободной полосе сетки
+    const FTip = Math.min(4.78, xRod + 0.22 + 0.8 * F / F0);
+    arrow(xRod, 2.44, FTip, 2.44, "#ff7b72", 3);
+    placeLabel(`F = BIl = ${F.toFixed(2)} Н`, "#ff7b72",
+               P(xRod + 0.12, 2.2)[0], P(xRod + 0.12, 2.2)[1],
+               0, -1, 11.5);
+    // ток по контуру: от + (верх стойки) → по рельсу yB вправо →
+    // по стержню ВНИЗ → по рельсу yT влево → к − (I↓ × B⊗ → F →)
+    // электроны: скорость точек ∝ току; полный обход контура —
+    // ~6 с при старте (I = 1.2 А) и ~11 с к концу (I = 0.39 А)
+    flowDots([[0.85, 2.48], [0.85, yB], [xRod, yB], [xRod, yT],
+              [0.85, yT], [0.85, 2.38]],
+             1, 0.05 + Math.min(0.12, I * 0.11), 12);
+    // поле ⊗ в зоне движения стержня
+    fieldGrid(2.1, yT + 0.16, 4.5, yB - 0.16, 6, 1, true, 0.5);
+    placeLabel("B ⊗", "#8b96b3", P(4.42, 1.94)[0], P(4.42, 1.94)[1],
+               0, -1, 11.5);
+    placeLabel(
+      `ε_инд = vBl = ${(v * (hud.B || 0.3) * (hud.l || 0.5)).toFixed(2)} В`,
+      "#ffd166", P(2.5, 1.24)[0], P(2.5, 1.24)[1], 0, -1, 11);
+    cap("сила Ампера F = BIl РАЗГОНЯЕТ стержень: противо-ЭДС vBl растёт, ток спадает, v → ε₀/Bl");
+    return;
+  }
+
+  // ============ Самоиндукция: RL-цепь ============
+  if (scene.id === "mg_rl") {
+    const I = val(0), esi = val(1), W = val(2);
+    const Iinf = hud.Iinf || 3, emf = hud.emf || 12;
+    const tph = scene.frames[scene.frames.length - 1][0] / 2;
+    const closed = t < tph;
+    // контур: батарея слева, ключ снизу слева, катушка сверху, R справа
+    const xL = 1.15, xR = 4.05, yTop = 1.14, yBot = 2.42;
+    const yMid = (yTop + yBot) / 2;
+    const kx = (xL + xR) / 2 + 0.35, ky = yBot;
+    // левая стойка — с РАЗРЫВОМ под батарею (пластины в разрыве,
+    // провод не просвечивает сквозь символ источника); мир Y —
+    // вверх: сегмент от yBot останавливается НИЖЕ батареи
+    // (больший y), от yTop — ВЫШЕ пластин (меньший y)
+    wire(xL, yBot, xL, yMid + 0.17);
+    wire(xL, yMid - 0.17, xL, yTop);
+    // правая стойка — с разрывом под резистор (коробка ~yMid±0.18)
+    wire(xR, yTop, xR, yMid - 0.21);
+    wire(xR, yMid + 0.21, xR, yBot);
+    // низ — с разрывом под ключ (разомкнутый ключ не «замкнут»
+    // линией провода под рычагом)
+    wire(xL, yBot, kx - 0.32, yBot);
+    wire(kx + 0.32, yBot, xR, yBot);
+    // батарея: на левой стойке
+    const bp = P(xL, (yTop + yBot) / 2);
+    ctx.strokeStyle = "#8a94a6";
+    ctx.lineWidth = 3 * dp;
+    ctx.beginPath();
+    ctx.moveTo(bp[0] - 11 * dp, bp[1] - 14 * dp);
+    ctx.lineTo(bp[0] + 11 * dp, bp[1] - 14 * dp);
+    ctx.stroke();
+    ctx.lineWidth = 5.5 * dp;
+    ctx.beginPath();
+    ctx.moveTo(bp[0] - 7 * dp, bp[1]);
+    ctx.lineTo(bp[0] + 7 * dp, bp[1]);
+    ctx.stroke();
+    placeLabel("+", "#ff7b72", bp[0] + 19 * dp, bp[1] - 14 * dp, 0, -1, 11);
+    placeLabel("−", "#5aa8e8", bp[0] + 19 * dp, bp[1], 0, -1, 11);
+    placeLabel(`ε = ${emf} В`, "#e8f1ff", bp[0] - 30 * dp, bp[1] - 6 * dp,
+               0, 1, 11);
+    // катушка: 5 дуг сверху
+    const nC = 5, cx0 = 2.05, span = 0.85;
+    ctx.strokeStyle = "#d98c4a";
+    ctx.lineWidth = 3.4 * dp;
+    for (let q = 0; q < nC; q++) {
+      const xx = cx0 + span * q / (nC - 1);
+      ctx.beginPath();
+      ctx.ellipse(P(xx, yTop)[0], P(xx, yTop)[1],
+                  0.075 * Math.abs(P(1, 0)[0] - P(0, 0)[0]),
+                  0.17 * Math.abs(P(1, 0)[0] - P(0, 0)[0]),
+                  0, Math.PI, Math.PI * 2);
+      ctx.stroke();
+    }
+    wire(xL, yTop, cx0 - 0.08, yTop);
+    wire(cx0 + span + 0.08, yTop, xR, yTop);
+    placeLabel(`L = ${hud.L || 2} Гн`, "#ff9d2e",
+               P(cx0 + span / 2, yTop - 0.28)[0],
+               P(cx0 + span / 2, yTop - 0.28)[1], 0, -1, 11.5);
+    // резистор справа
+    const rp = P(xR, (yTop + yBot) / 2);
+    ctx.fillStyle = "rgba(255,209,102,0.16)";
+    ctx.strokeStyle = "#ffd166";
+    ctx.lineWidth = 2 * dp;
+    ctx.beginPath();
+    ctx.rect(rp[0] - 13 * dp, rp[1] - 22 * dp, 26 * dp, 44 * dp);
+    ctx.fill();
+    ctx.stroke();
+    placeLabel("R", "#ffd166", rp[0], rp[1], 0, -1, 12);
+    // ключ на нижней ветке: замкнут — перемычка; разомкнут — рычаг + искра
+    dot(kx - 0.32, ky);
+    dot(kx + 0.32, ky);
+    if (closed) {
+      ctx.strokeStyle = "#8a94a6";
+      ctx.lineWidth = 2.6 * dp;
+      const a1 = P(kx - 0.32, ky), a2 = P(kx + 0.32, ky);
+      ctx.beginPath();
+      ctx.moveTo(a1[0], a1[1]); ctx.lineTo(a2[0], a2[1]);
+      ctx.stroke();
+      placeLabel("ключ замкнут", "#8fa3d9", P(kx, ky + 0.22)[0],
+                 P(kx, ky + 0.22)[1], 0, -1, 10.5);
+    } else {
+      const a1 = P(kx - 0.32, ky), a2 = P(kx + 0.28, ky - 0.26);
+      ctx.strokeStyle = "#8a94a6";
+      ctx.lineWidth = 2.6 * dp;
+      ctx.beginPath();
+      ctx.moveTo(a1[0], a1[1]); ctx.lineTo(a2[0], a2[1]);
+      ctx.stroke();
+      // искра: в первые ~0.6 с после размыкания
+      const dtK = t - tph;
+      if (dtK < 0.6 && dtK >= 0) {
+        const g = 1 - dtK / 0.6;
+        const sp = P(kx + 0.36, ky - 0.05);
+        ctx.strokeStyle = `rgba(255,220,120,${g})`;
+        ctx.lineWidth = 1.6 * dp;
+        for (let q = 0; q < 6; q++) {
+          const aa = q * Math.PI / 3;
+          ctx.beginPath();
+          ctx.moveTo(sp[0], sp[1]);
+          ctx.lineTo(sp[0] + 14 * g * dp * Math.cos(aa),
+                     sp[1] + 14 * g * dp * Math.sin(aa));
+          ctx.stroke();
+        }
+        placeLabel("ИСКРА: ε_si = LI/Δt >> ε!", "#ffd166",
+                   P(kx + 0.5, ky - 0.42)[0], P(kx + 0.5, ky - 0.42)[1],
+                   0, -1, 11);
+      }
+      placeLabel("ключ разомкнут", "#8fa3d9", P(kx, ky + 0.22)[0],
+                 P(kx, ky + 0.22)[1], 0, -1, 10.5);
+    }
+    // ток по контуру: бегущие точки, скорость ∝ I
+    if (I > 0.02) {
+      // ток: из + батареи (длинная пластина) к рельсу yBot → через
+      // ключ → правая стойка с R → катушка → обратно к −
+      flowDots([[xL, yBot], [kx, yBot], [xR, yBot],
+                [xR, (yTop + yBot) / 2 + 0.2], [xR, yTop],
+                [cx0, yTop], [xL, yTop], [xL, (yTop + yBot) / 2 + 0.2],
+                [xL, yBot]], 1, 0.25 + Math.min(1.3, I / Iinf * 1.2), 14);
+    }
+    // показания
+    placeLabel(`I = ${I.toFixed(2)} А (I_∞ = ε/R = ${Iinf.toFixed(1)})`,
+               "#ff9d2e", P(1.5, 0.56)[0], P(1.5, 0.56)[1], 0, -1, 11.5);
+    placeLabel(`ε_si = −L·dI/dt = ${esi.toFixed(1)} В`, "#ff7b72",
+               P(3.5, 0.56)[0], P(3.5, 0.56)[1], 0, -1, 11.5);
+    placeLabel(`W поля = LI²/2 = ${W.toFixed(1)} Дж`, "#5aa8e8",
+               P(2.5, 0.82)[0], P(2.5, 0.82)[1], 0, -1, 11.5);
+    cap(closed
+      ? `замыкание: τ = L/R = ${hud.tau || 0.5} с — ток нарастает НЕ сразу`
+      : "размыкание: выброс ε_si (искра) — поле отдаёт энергию");
+    return;
+  }
+
+  // ============ Правило Ленца: магнит и кольцо ============
+  if (scene.id === "mg_lenz") {
+    const Phi = val(0), I = val(1), x = val(2);   // мВб, мА, 0..1
+    const Iabs = Math.abs(I);
+    const Imax = 4;
+    const cx = 3.0, cy = 1.7, rr = 0.55;
+    // кольцо
+    const cc = P(cx, cy);
+    const rPx = Math.abs(P(1, 0)[0] - P(0, 0)[0]) * rr;
+    ctx.strokeStyle = "#d98c4a";
+    ctx.lineWidth = 6 * dp;
+    ctx.beginPath();
+    ctx.arc(cc[0], cc[1], rPx, 0, Math.PI * 2);
+    ctx.stroke();
+    // вспышка кольца при токе
+    if (Iabs > 0.25) {
+      ctx.strokeStyle = `rgba(255,157,46,${Math.min(0.75, Iabs / Imax)})`;
+      ctx.lineWidth = 3 * dp;
+      ctx.beginPath();
+      ctx.arc(cc[0], cc[1], rPx + 6 * dp, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    // индукционный ток: стрелка по кольцу (направление от знака I)
+    if (Iabs > 0.08) {
+      // вход (I<0): против часовой (ближняя сторона кольца — N);
+      // выход (I>0): по часовой (за магнитом — S)
+      const a0 = I < 0 ? -0.7 : Math.PI - 0.7;
+      arcArrow(cx, cy, rr + 0.085, a0, a0 + 0.55, "#ff9d2e", 3.2);
+      arcArrow(cx, cy, rr + 0.085, a0 + Math.PI, a0 + Math.PI + 0.55,
+               "#ff9d2e", 3.2);
+      placeLabel(`I_инд = ${I.toFixed(2)} мА`, "#ff9d2e",
+                 P(cx, cy - rr - 0.24)[0], P(cx, cy - rr - 0.24)[1],
+                 0, -1, 11.5);
+    } else {
+      placeLabel("I_инд = 0", "#8b96b3",
+                 P(cx, cy - rr - 0.24)[0], P(cx, cy - rr - 0.24)[1],
+                 0, -1, 11.5);
+    }
+    // магнит: стержень, N к кольцу (правая половина красная)
+    const mx = 0.75 + x * 2.25;   // 0.75..3.0 (центр кольца)
+    const mw = 1.05, mh = 0.34, myc = cy;
+    const m0 = P(mx - mw / 2, myc + mh / 2), m1 = P(mx + mw / 2, myc - mh / 2);
+    const mS = P(mx - mw / 2, myc), mN = P(mx + mw / 2, myc);
+    ctx.fillStyle = "rgba(90,168,232,0.35)";
+    ctx.strokeStyle = "#5aa8e8";
+    ctx.lineWidth = 1.8 * dp;
+    ctx.beginPath();
+    ctx.rect(m0[0], m1[1], (mS[0] - m0[0]), m0[1] - m1[1]);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = "rgba(255,123,114,0.35)";
+    ctx.strokeStyle = "#ff7b72";
+    ctx.beginPath();
+    ctx.rect(mS[0], m1[1], mN[0] - mS[0], m0[1] - m1[1]);
+    ctx.fill();
+    ctx.stroke();
+    placeLabel("S", "#5aa8e8", mS[0] - 12 * dp, myc === 0 ? 0 : P(mx - mw / 2, myc)[1], 0, -1, 13);
+    placeLabel("N", "#ff7b72", mN[0] + 12 * dp, P(mx + mw / 2, myc)[1], 0, -1, 13);
+    // движение магнита: стрелка
+    const dur = scene.frames[scene.frames.length - 1][0];
+    const tph = dur / 3;
+    let dir = 0;
+    if (t < tph - 0.15) dir = 1;
+    else if (t >= 2 * tph + 0.15) dir = -1;
+    if (dir !== 0) {
+      arrow(mx - dir * (mw / 2 + 0.45), myc + 0.42,
+            mx + dir * (mw / 2 + 0.1), myc + 0.42, "#7ce38b", 2.6);
+      placeLabel(dir > 0 ? "магнит входит" : "магнит выходит", "#7ce38b",
+                 P(mx, myc + 0.72)[0], P(mx, myc + 0.72)[1], 0, -1, 11);
+    }
+    // линии поля магнита: от N вправо к кольцу
+    const al = 0.25 + 0.5 * x;
+    for (const dy of [-0.18, 0, 0.18]) {
+      ctx.strokeStyle = `rgba(255,123,114,${al})`;
+      ctx.lineWidth = 1.5 * dp;
+      ctx.beginPath();
+      const st = P(mx + mw / 2 + 0.05, myc + dy);
+      ctx.moveTo(st[0], st[1]);
+      const en = P(cx - rr - 0.12, myc + dy * 1.6);
+      ctx.lineTo(en[0], en[1]);
+      ctx.stroke();
+    }
+    // показания
+    placeLabel(`Φ = ${Phi.toFixed(2)} мВб`, "#5aa8e8",
+               P(3.55, 0.62)[0], P(3.55, 0.62)[1], 0, -1, 12);
+    placeLabel(x > 0.98 ? "магнит в кольце: Φ = max, I = 0" :
+               I < 0 ? "Φ растёт → ток ПРОТИВ (ближняя сторона — N)" :
+               I > 0 ? "Φ падает → ток ПОДДЕРЖИВАЕТ (тянет следом)" : "",
+               "#8b96b3", P(2.6, 2.95)[0], P(2.6, 2.95)[1], 0, -1, 11);
+    cap("правило Ленца: индукционный ток противодействует ИЗМЕНЕНИЮ потока");
+    return;
+  }
+}
+
+// ---------- Магнетизм: панель графиков (раздел mg) ----
+// Графики ИНФОРМАТИВНЫЕ по разделу: времянки каналов с юнитами,
+// mg_field — только текущая фаза (масштабы фаз несводимы),
+// mg_lenz — XY: Φ(x) «колокол» + текущая точка.
+function drawMgPanel(scene, w, h) {
+  const n = scene.frames.length;
+  if (n < 2) return;
+  const hud = (scene.hydro && scene.hydro.hud) || scene.hud || {};
+  const vals = scene.frameVals || [];
+  const ch = i => vals.map(v => (v && v[i] !== undefined) ? v[i] : 0);
+  const kk = Math.min(n - 1, Math.round(state.frame));
+
+  // Ленц: поток от глубины входа — «колокол» туда-обратно
+  if (scene.id === "mg_lenz") {
+    const PhM = hud.PhiMax || 0.5;
+    return drawElXY(scene, ch(2), ch(0),
+      x => PhM * x * x * x,
+      "глубина входа", "Φ, мВб",
+      "Φ(x): рост и возврат по кривой",
+      false, w, h,
+      [["Φ", ch(0)[kk], "#5aa8e8", "мВб"],
+       ["I", ch(1)[kk], "#ff9d2e", "мА"]]);
+  }
+
+  // Поле токов: три фазы с несводимыми масштабами (мкТл/мТл) —
+  // B(I) ТЕКУЩЕЙ фазы на всю панель: прямая от нуля, у каждой
+  // конфигурации свой наклон. Раньше срез рисовали по оси полного
+  // прогона — линия жалась к левому краю, правые 2/3 пустовали.
+  if (scene.id === "mg_field") {
+    const ph = +ch(2)[kk] || 1;
+    const sl = vals.map((v, k) => ({ v, k }))
+                   .filter(q => (q.v && q.v[2]) === ph);
+    if (sl.length < 2) return;
+    // позиция ТЕКУЩЕГО кадра внутри среза
+    let at = 0;
+    sl.forEach((q, u) => { if (q.k <= kk) at = u; });
+    const uB = ph === 3 ? "мТл" : "мкТл";
+    const MU0 = 4 * Math.PI * 1e-7;
+    const rP = (hud.rProbe || 1) / 100, Rl = (hud.Rloop || 2) / 100;
+    const nW = hud.n || 200, mu = hud.mu || 500;
+    const theory = x => ph === 1 ? MU0 * x / (2 * Math.PI * rP) * 1e6
+      : ph === 2 ? MU0 * x / (2 * Rl) * 1e6
+      : MU0 * nW * x * mu * 1e3;
+    return drawElXY(scene, sl.map(q => q.v[1]), sl.map(q => q.v[0]),
+      theory, "I, А", "B, " + uB,
+      ph === 1 ? "провод: B(I) ~ I/r"
+      : ph === 2 ? "виток: B(I) ~ I/R"
+      : "соленоид: B(I) ~ n·μ·I",
+      false, w, h,
+      [["B", sl[at].v[0], "#ffd166", uB],
+       ["I", sl[at].v[1], "#ff9d2e", "А"]], at);
+  }
+
+  // Прочие: времянки по каноничной сетке осей
+  let series = [], units = "";
+  if (scene.id === "mg_ampere") {
+    series = [
+      { arr: ch(0), color: "#ffd166", lbl: "F" },
+      { arr: ch(1), color: "#ff9d2e", lbl: "I" },
+      { arr: ch(2), color: "#8b96b3", lbl: "α", dash: true },
+    ];
+    units = "F Н; I А; α °";
+  } else if (scene.id === "mg_coil") {
+    series = [
+      { arr: ch(0), color: "#5aa8e8", lbl: "α" },
+      { arr: ch(1), color: "#ffd166", lbl: "M" },
+    ];
+    units = "α °; M мН·м";
+  } else if (scene.id === "mg_lorentz") {
+    series = [
+      { arr: ch(0), color: "#5aa8e8", lbl: "R" },
+      { arr: ch(2), color: "#ff9d2e", lbl: "v" },
+      { arr: ch(1), color: "#8b96b3", lbl: "T", dash: true },
+    ];
+    units = "R м; v м/с; T с";
+  } else if (scene.id === "mg_wires") {
+    // F ~ 0.1 мН/м против d ~ 5 см — на одной оси F прижата к нулю:
+    // показываем F×10 (легенда честно помечает масштаб)
+    series = [
+      { arr: ch(0).map(v => v * 10), color: "#ffd166", lbl: "F/l×10" },
+      { arr: ch(1), color: "#5aa8e8", lbl: "d" },
+    ];
+    units = "F×10 мН/м; d см";
+  } else if (scene.id === "mg_flux") {
+    series = [
+      { arr: ch(0), color: "#5aa8e8", lbl: "Φ" },
+      { arr: ch(1), color: "#ff7b72", lbl: "ε" },
+    ];
+    units = "Φ Вб; ε В";
+  } else if (scene.id === "mg_rod") {
+    series = [
+      { arr: ch(0), color: "#ff9d2e", lbl: "v" },
+      { arr: ch(1), color: "#5aa8e8", lbl: "I" },
+      { arr: ch(2), color: "#ffd166", lbl: "F" },
+    ];
+    units = "v м/с; I А; F Н";
+  } else if (scene.id === "mg_rl") {
+    series = [
+      { arr: ch(0), color: "#ff9d2e", lbl: "I" },
+      { arr: ch(1), color: "#ff7b72", lbl: "ε_si" },
+      { arr: ch(2), color: "#5aa8e8", lbl: "W" },
+    ];
+    units = "I А; ε_si В; W Дж";
   } else return;
   tdSeriesPlot(scene, series, units, w, h);
 }
@@ -7564,6 +8630,10 @@ function drawEnergy() {
   }
   if (scene.section === "el") {
     drawElPanel(scene, w, h);
+  if (scene.section === "mg") {
+    drawMgPanel(scene, w, h);
+    return;
+  }
   if (scene.section === "dc") {
     drawDcPanel(scene, w, h);
     return;
@@ -8126,6 +9196,7 @@ window.addEventListener("keydown", e => {
                        td: "Термодинамика",
                        el: "Электростатика",
                        dc: "Электрический ток",
+                       mg: "Магнетизм",
                        mechanics: "Механика" };
   const secs = $("sections");
   for (const sec of order) {

@@ -295,6 +295,7 @@ inline std::vector<SectionInfo> sections() {
         {"mechanics", "Механика"},
         {"el", "Электростатика"},
         {"dc", "Электрический ток"},
+        {"mg", "Магнетизм"},
     };
 }
 
@@ -1312,6 +1313,101 @@ struct ElSphereParams {
     double v0 = 3.0;            // м/с, пробный
     double duration = 0.0;      // 0 — авто
 };
+
+// == Магнетизм (раздел mg, конспект educon.by «11. Магнетизм») —
+// модельные сцены: точные формулы в каналах кадра ==
+struct MgAmpereParams {
+    double B = 0.5;             // Тл, индукция поля
+    double Imax = 4.0;          // А, максимальный ток
+    double l = 0.5;             // м, длина проводника
+    double duration = 9.0;
+};
+struct MgCoilParams {
+    double B = 0.2;             // Тл
+    double I = 2.0;             // А, ток рамки
+    double S = 0.008;           // м², площадь рамки
+    double alpha0 = 75.0;       // °, начальный угол к полю
+    double Tosc = 2.0;          // с, период колебаний
+    int N = 1;                  // витков
+    double duration = 8.0;
+};
+struct MgLorentzParams {
+    double q = 0.01;            // Кл (10 мКл, модельная частица)
+    double m = 0.001;           // кг (1 г)
+    double B = 0.1;             // Тл
+    double vmax = 3.0;          // м/с, конечная скорость
+    double duration = 10.0;
+};
+struct MgFieldParams {
+    double Imax = 5.0;          // А
+    double rProbe = 0.01;      // м, зонд у провода (1 см)
+    double Rloop = 0.02;       // м, радиус витка
+    double n = 200.0;          // 1/м, витков на метр (B = μ₀nIμ)
+    double mu = 500.0;         // проницаемость сердечника
+    double duration = 12.0;
+};
+struct MgWiresParams {
+    double I = 5.0;             // А, токи обоих проводов
+    double d0 = 0.05;          // м, начальное расстояние
+    double squeeze = 0.3;      // амплитуда хода (доли d0)
+    double duration = 8.0;
+};
+struct MgFluxParams {
+    double B = 0.1;             // Тл
+    double S = 0.01;           // м², площадь рамки
+    int N = 100;                // витков
+    double w1 = 1.0;           // рад/с, фаза 1
+    double w2 = 2.5;           // рад/с, фаза 2
+    double duration = 10.0;
+};
+struct MgRodParams {
+    double B = 0.3;             // Тл
+    double l = 0.5;            // м, длина стержня
+    double emf0 = 1.2;         // В, ЭДС источника
+    double R = 1.0;            // Ом, сопротивление цепи
+    double m = 0.2;            // кг, масса стержня
+    double duration = 10.0;
+};
+struct MgRlParams {
+    double emf = 12.0;          // В
+    double R = 4.0;             // Ом
+    double L = 2.0;             // Гн
+    double duration = 12.0;
+};
+struct MgLenzParams {
+    double PhiMax = 5e-4;      // Вб (0.5 мВб)
+    double Rc = 0.1;           // Ом, сопротивление кольца
+    double duration = 12.0;
+};
+
+MgAmpereParams makeMgAmpereParams(
+    const std::map<std::string, double>& in);
+MgCoilParams makeMgCoilParams(
+    const std::map<std::string, double>& in);
+MgLorentzParams makeMgLorentzParams(
+    const std::map<std::string, double>& in);
+MgFieldParams makeMgFieldParams(
+    const std::map<std::string, double>& in);
+MgWiresParams makeMgWiresParams(
+    const std::map<std::string, double>& in);
+MgFluxParams makeMgFluxParams(
+    const std::map<std::string, double>& in);
+MgRodParams makeMgRodParams(
+    const std::map<std::string, double>& in);
+MgRlParams makeMgRlParams(
+    const std::map<std::string, double>& in);
+MgLenzParams makeMgLenzParams(
+    const std::map<std::string, double>& in);
+
+SceneMeta buildMgAmpere(World& w, const MgAmpereParams& p = {});
+SceneMeta buildMgCoil(World& w, const MgCoilParams& p = {});
+SceneMeta buildMgLorentz(World& w, const MgLorentzParams& p = {});
+SceneMeta buildMgField(World& w, const MgFieldParams& p = {});
+SceneMeta buildMgWires(World& w, const MgWiresParams& p = {});
+SceneMeta buildMgFlux(World& w, const MgFluxParams& p = {});
+SceneMeta buildMgRod(World& w, const MgRodParams& p = {});
+SceneMeta buildMgRl(World& w, const MgRlParams& p = {});
+SceneMeta buildMgLenz(World& w, const MgLenzParams& p = {});
 
 // == Постоянный ток (раздел dc, конспект educon.by «Электрический
 // ток») — модельные сцены: точные формулы в каналах кадра ==

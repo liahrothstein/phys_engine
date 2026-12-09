@@ -121,6 +121,8 @@ SCENES = uniform avg_speed accel decel uturn free_fall horiz_throw \
 	dc_series dc_parallel dc_full dc_batteries \
 	dc_joule dc_balance dc_electrolysis dc_gas \
 	dc_vacuum dc_meters \
+	mg_ampere mg_coil mg_lorentz mg_field mg_wires \
+	mg_flux mg_rod mg_rl mg_lenz \
 	angled_throw river_crossing circular stars oscillator ballistics
 
 viewer: $(CLI)

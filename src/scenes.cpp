@@ -1381,6 +1381,24 @@ bool buildScene(const std::string& id, const std::map<std::string, double>& para
         meta = buildElBattery(world, makeElBatteryParams(params));
     } else if (id == "el_sphere") {
         meta = buildElSphere(world, makeElSphereParams(params));
+    } else if (id == "mg_ampere") {
+        meta = buildMgAmpere(world, makeMgAmpereParams(params));
+    } else if (id == "mg_coil") {
+        meta = buildMgCoil(world, makeMgCoilParams(params));
+    } else if (id == "mg_lorentz") {
+        meta = buildMgLorentz(world, makeMgLorentzParams(params));
+    } else if (id == "mg_field") {
+        meta = buildMgField(world, makeMgFieldParams(params));
+    } else if (id == "mg_wires") {
+        meta = buildMgWires(world, makeMgWiresParams(params));
+    } else if (id == "mg_flux") {
+        meta = buildMgFlux(world, makeMgFluxParams(params));
+    } else if (id == "mg_rod") {
+        meta = buildMgRod(world, makeMgRodParams(params));
+    } else if (id == "mg_rl") {
+        meta = buildMgRl(world, makeMgRlParams(params));
+    } else if (id == "mg_lenz") {
+        meta = buildMgLenz(world, makeMgLenzParams(params));
     } else if (id == "dc_current") {
         meta = buildDcCurrent(world, makeDcCurrentParams(params));
     } else if (id == "dc_density") {
