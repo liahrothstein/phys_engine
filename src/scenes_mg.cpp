@@ -83,11 +83,10 @@ constexpr double kE = 1.6e-19;           // Кл, элементарный за�
 } // namespace
 
 // ============ Сила Ампера: F = BIl·sinα ============
-// Три фазы: (1) свип тока 0→Imax при α = 90° — F растёт линейно;
-// (2) свип угла α: 90°→0° — F спадает как sin α до нуля (провод
-// параллелен B — силы нет); (3) свип поля 0→Bmax при токе Imax и
-// α = 90° — снова линейный рост. Реверс направления тока (фаза 3 в
-// конце) разворачивает силу — правило левой руки на экране.
+// Подсцены (выбор слева): «свип I» — ток 0→Imax при α = 90°: F
+// растёт линейно; «свип α» — угол 90°→0°: F спадает как sin α
+// (провод параллелен B — силы нет); «свип B» — поле 0→Bmax при
+// Imax и α = 90°: снова линейный рост.
 SceneMeta buildMgAmpere(World& w, const MgAmpereParams& p) {
     SceneMeta meta;
     meta.id = "mg_ampere";
@@ -95,10 +94,13 @@ SceneMeta buildMgAmpere(World& w, const MgAmpereParams& p) {
     meta.title = "Сила Ампера: F = BIl·sin α";
     char sub[260];
     std::snprintf(sub, sizeof(sub),
-                  "B = %.1f Тл · I до %.1f А · l = %.2f м · "
-                  "фаза 1: свип I · фаза 2: свип α 90°→0° · "
-                  "фаза 3: свип B → F_max = %.2f Н",
-                  p.B, p.Imax, p.l, p.B * p.Imax * p.l);
+                  "B = %.1f Тл · I до %.1f А · l = %.2f м · %s → "
+                  "F_max = %.2f Н",
+                  p.B, p.Imax, p.l,
+                  p.phase == 0 ? "свип тока I (α = 90°)"
+                  : p.phase == 1 ? "свип угла α: 90°→0°"
+                                 : "свип поля B (I = Imax)",
+                  p.B * p.Imax * p.l);
     meta.subtitle = sub;
     meta.notes = "Сила Ампера — на ПРОВОД С ТОКОМ в магнитном поле: "
                  "F = BIl·sin α. Фаза 1: растим ток — сила растёт "
@@ -129,28 +131,27 @@ SceneMeta buildMgAmpere(World& w, const MgAmpereParams& p) {
     meta.sampleEvery = 1;
     addViewBox(w, meta);
     const double B = p.B, Imax = p.Imax, l = p.l;
-    const double t1 = p.duration / 3.0, t2 = 2.0 * t1;
-    const double dur = p.duration;
+    const double dur = p.duration * 0.85;   // свип идёт 85% прогона
     meta.frameLabels = {"F", "I", "alpha"};
-    meta.frameValues = [B, Imax, l, t1, t2, dur](const std::vector<Body>&,
-                                            double t) {
-        double I = Imax * ramp(t, 0, t1);         // фаза 1: ток 0→Imax
-        double aDeg = 90.0;                      // α = 90°
-        double Bnow = B;                          // поле постоянно
-        if (t >= t1 && t < t2) {                 // фаза 2: свип угла
-            I = Imax;
-            aDeg = 90.0 * (1.0 - ramp(t, t1, t2));
-        } else if (t >= t2) {                     // фаза 3: свип поля
-            I = Imax;
-            Bnow = B * ramp(t, t2, dur);
-        }
+    meta.frameValues = [B, Imax, l, dur, ph = double(p.phase)](
+            const std::vector<Body>&, double t) {
+        double I = Imax, aDeg = 90.0, Bnow = B;
+        if (ph == 0.0)
+            I = Imax * ramp(t, 0, dur);          // свип тока
+        else if (ph == 1.0)
+            aDeg = 90.0 * (1.0 - ramp(t, 0, dur)); // свип угла
+        else
+            Bnow = B * ramp(t, 0, dur);          // свип поля
         const double F = Bnow * I * l * std::sin(aDeg * kPi / 180.0);
         return std::vector<double>{F, I, aDeg};
     };
     meta.totalEnergy = [](const std::vector<Body>&) { return 0.0; };
-    meta.hudValues = {{"B", p.B}, {"Imax", p.Imax}, {"l", p.l},
-                     {"Fmax", p.B * p.Imax * p.l}};
+    meta.hudValues = {{"phase", double(p.phase)}, {"B", p.B},
+                      {"Imax", p.Imax}, {"l", p.l},
+                      {"Fmax", p.B * p.Imax * p.l}};
     meta.fields = {
+        {"phase", "подсцена (свип)", "", 0, 2, 1, double(p.phase),
+         {"ток I: 0 → Imax", "угол α: 90° → 0°", "поле B: 0 → B_max"}},
         {"B", "индукция поля B", "Тл", 0.1, 2, 0.1, p.B},
         {"Imax", "максимальный ток I_max", "А", 1, 8, 0.5, p.Imax},
         {"l", "длина проводника l", "м", 0.1, 1, 0.05, p.l},
@@ -313,11 +314,11 @@ SceneMeta buildMgLorentz(World& w, const MgLorentzParams& p) {
 }
 
 // ============ Поля токов: провод, виток, соленоид ============
-// Три фазы: (1) прямой провод — концентрические окружности линий
-// B, поле ~ 1/r; (2) виток — линии через центр, B_ц = μ₀I/2R;
-// (3) соленоид с сердечником — ОДНОРОДНОЕ поле внутри B = μ₀nI·μ,
-// снаружи ~ 0. В каждой фазе свип тока: B растёт линейно, наклон у
-// каждой конфигурации свой. Панель: B(I) — только текущая фаза.
+// Подсцены (выбор слева): (0) прямой провод — концентрические
+// окружности линий B, поле ~ 1/r; (1) виток — линии через центр,
+// B_ц = μ₀I/2R; (2) соленоид с сердечником — ОДНОРОДНОЕ поле
+// внутри B = μ₀nI·μ, снаружи ~ 0. В каждой подсцене свип тока:
+// B растёт линейно, наклон у каждой конфигурации свой.
 SceneMeta buildMgField(World& w, const MgFieldParams& p) {
     SceneMeta meta;
     meta.id = "mg_field";
@@ -368,27 +369,31 @@ SceneMeta buildMgField(World& w, const MgFieldParams& p) {
     meta.duration = p.duration;
     meta.sampleEvery = 1;
     addViewBox(w, meta);
-    const double tph = p.duration / 3.0;
-    // Канал B хранится в единицах отображения фазы (мкТл/мкТл/мТл):
-    // панель рисует только текущую фазу с подписью её единиц.
+    // Канал B хранится в единицах отображения подсцены
+    // (мкТл/мкТл/мТл): панель рисует её с подписью единиц.
     meta.frameLabels = {"Bdis", "I", "phase"};
-    meta.frameValues = [p, tph](const std::vector<Body>&, double t) {
-        const int ph = t < tph ? 1 : t < 2 * tph ? 2 : 3;
-        const double I = p.Imax * ramp(t - (ph - 1) * tph, 0, tph);
+    meta.frameValues = [p, dur = p.duration * 0.85,
+                        ph = p.phase](const std::vector<Body>&,
+                                      double t) {
+        const double I = p.Imax * ramp(t, 0, dur);
         double Bdis;
-        if (ph == 1)
+        if (ph == 0)
             Bdis = kMu0 * I / (2 * kPi * p.rProbe) * 1e6;   // мкТл
-        else if (ph == 2)
+        else if (ph == 1)
             Bdis = kMu0 * I / (2 * p.Rloop) * 1e6;           // мкТл
         else
             Bdis = kMu0 * p.n * I * p.mu / 1e-3;             // мТл
-        return std::vector<double>{Bdis, I, (double)ph};
+        return std::vector<double>{Bdis, I, double(ph + 1)};
     };
     meta.totalEnergy = [](const std::vector<Body>&) { return 0.0; };
-    meta.hudValues = {{"Imax", p.Imax}, {"rProbe", p.rProbe * 100},
+    meta.hudValues = {{"phase", double(p.phase)}, {"Imax", p.Imax},
+                      {"rProbe", p.rProbe * 100},
                       {"Rloop", p.Rloop * 100}, {"n", p.n},
                       {"mu", p.mu}};
     meta.fields = {
+        {"phase", "подсцена (конфигурация)", "", 0, 2, 1,
+         double(p.phase),
+         {"прямой провод", "круговой виток", "соленоид с сердечником"}},
         {"Imax", "максимальный ток I", "А", 1, 10, 0.5, p.Imax},
         {"n", "плотность намотки n", "1/м", 100, 2000, 100, p.n},
         {"mu", "проницаемость сердечника μ", "", 1, 2000, 100,
@@ -400,10 +405,10 @@ SceneMeta buildMgField(World& w, const MgFieldParams& p) {
 }
 
 // ============ Токи взаимодействуют: F/l = μ₀I₁I₂/2πd ============
-// Два параллельных провода. Фаза 1: токи сонаправлены — притяги-
-// ваются, провода сходятся (d уменьшается, F ~ 1/d растёт).
-// Фаза 2: реверс второго тока — отталкиваются, расходятся, F
-// падает. Так определяют ампер: 2·10⁻⁷ Н/м при I = 1 А, d = 1 м.
+// Подсцены (выбор слева): «сонаправленные» — притягиваются,
+// провода сходятся (d ↓, F ~ 1/d растёт); «встречные» — реверс
+// второго тока: отталкиваются, расходятся, F падает. Так
+// определяют ампер: 2·10⁻⁷ Н/м при I = 1 А, d = 1 м.
 SceneMeta buildMgWires(World& w, const MgWiresParams& p) {
     SceneMeta meta;
     meta.id = "mg_wires";
@@ -412,10 +417,11 @@ SceneMeta buildMgWires(World& w, const MgWiresParams& p) {
     const double F0 = kMu0 * p.I * p.I / (2 * kPi * p.d0);
     char sub[300];
     std::snprintf(sub, sizeof(sub),
-                  "I₁ = I₂ = %.0f А · d₀ = %.0f см · фаза 1: "
-                  "сонаправлены → притяжение (d ↓, F ~ 1/d ↑) · "
-                  "фаза 2: встречные → отталкивание · F/l = %.3f "
-                  "мН/м", p.I, p.d0 * 100, F0 * 1e3);
+                  "I₁ = I₂ = %.0f А · d₀ = %.0f см · токи %s · "
+                  "F/l = %.3f мН/м", p.I, p.d0 * 100,
+                  p.phase == 0 ? "сонаправлены: ПРИТЯЖЕНИЕ"
+                               : "встречные: ОТТАЛКИВАНИЕ",
+                  F0 * 1e3);
     meta.subtitle = sub;
     meta.notes = "Провод с током создаёт поле (фаза B = μ₀I/2πd), "
                  "а поле действует на ДРУГОЙ провод с током силой "
@@ -451,23 +457,26 @@ SceneMeta buildMgWires(World& w, const MgWiresParams& p) {
     meta.duration = p.duration;
     meta.sampleEvery = 1;
     addViewBox(w, meta);
-    const double tph = p.duration / 2.0;
+    const double dur = p.duration * 0.85;
     const double dMin = p.d0 * (1 - p.squeeze), dMax = p.d0 * (1 + p.squeeze);
     meta.frameLabels = {"F", "d", "sign"};
-    meta.frameValues = [p, tph, dMin, dMax](const std::vector<Body>&,
-                                            double t) {
-        // фаза 1: d плавно d0 → dMin (притяжение); фаза 2: dMax
-        const double d = t < tph
-            ? p.d0 + (dMin - p.d0) * smoothRamp(t, 0.2, tph)
-            : dMin + (dMax - dMin) * smoothRamp(t - tph, 0.2,
-                                                tph - 0.2);
+    meta.frameValues = [p, dur, dMin, dMax, ph = double(p.phase)](
+            const std::vector<Body>&, double t) {
+        // сонаправленные: d плавно d0 → dMin; встречные: d0 → dMax
+        const double dTarget = ph == 0.0 ? dMin : dMax;
+        const double d = p.d0 + (dTarget - p.d0) *
+                        smoothRamp(t, 0.2, dur);
         const double F = kMu0 * p.I * p.I / (2 * kPi * d) * 1e3;
-        return std::vector<double>{F, d * 100, t < tph ? 1.0 : -1.0};
+        return std::vector<double>{F, d * 100,
+                                   ph == 0.0 ? 1.0 : -1.0};
     };
     meta.totalEnergy = [](const std::vector<Body>&) { return 0.0; };
-    meta.hudValues = {{"I", p.I}, {"d0", p.d0 * 100},
+    meta.hudValues = {{"phase", double(p.phase)}, {"I", p.I},
+                      {"d0", p.d0 * 100},
                       {"Fmax", kMu0 * p.I * p.I / (2 * kPi * dMin) * 1e3}};
     meta.fields = {
+        {"phase", "подсцена (токи)", "", 0, 1, 1, double(p.phase),
+         {"сонаправленные: притяжение", "встречные: отталкивание"}},
         {"I", "токи проводов I₁ = I₂", "А", 1, 12, 1, p.I},
         {"squeeze", "амплитуда хода проводов", "", 0.1, 0.5, 0.05,
          p.squeeze},
@@ -478,22 +487,23 @@ SceneMeta buildMgWires(World& w, const MgWiresParams& p) {
 }
 
 // ============ Магнитный поток: Φ = NBS·cos α, ε = −dΦ/dt ============
-// Рамка вращается в поле полюсов — ГЕНЕРАТОР. Φ(t) = NBS·cos ωt,
-// ε(t) = NBSω·sin ωt: синусоида ЭДС сдвинута на π/2 (нули ЭДС — в
-// экстремумах Φ). Фаза 2: ω в 2.5 раза больше — ε_max ∝ ω.
+// Подсцены (выбор слева): «медленно» (ω = ω₁) и «быстро»
+// (ω = ω₂) — рамка вращается в поле полюсов: Φ = NBS·cos ωt,
+// ε = NBSω·sin ωt: синусоида ЭДС сдвинута на π/2 (нули ЭДС — в
+// экстремумах Φ), ε_max ∝ ω. Это генератор переменного тока.
 SceneMeta buildMgFlux(World& w, const MgFluxParams& p) {
     SceneMeta meta;
     meta.id = "mg_flux";
     meta.section = "mg";
     meta.title = "Магнитный поток: Φ = NBS·cos ωt → генератор";
     const double PhM = p.N * p.B * p.S;
+    const double wUse = p.phase == 1 ? p.w2 : p.w1;
     char sub[300];
     std::snprintf(sub, sizeof(sub),
                   "N = %d · B = %.2f Тл · S = %.3f м² · Φ_max = "
-                  "%.2f Вб · фаза 1: ω = %.1f рад/с (ε_max = %.2f В) · "
-                  "фаза 2: ω = %.1f (ε_max = %.2f В) — ε_max ∝ ω",
-                  p.N, p.B, p.S, PhM, p.w1, PhM * p.w1,
-                  p.w2, PhM * p.w2);
+                  "%.2f Вб · ω = %.1f рад/с → ε_max = %.2f В — "
+                  "ε_max ∝ ω",
+                  p.N, p.B, p.S, PhM, wUse, PhM * wUse);
     meta.subtitle = sub;
     meta.notes = "Магнитный поток Φ = NBS·cos α — «число линий поля "
                  "через рамку». Рамка вращается: α = ωt, поток коле-"
@@ -528,34 +538,24 @@ SceneMeta buildMgFlux(World& w, const MgFluxParams& p) {
     meta.duration = p.duration;
     meta.sampleEvery = 1;
     addViewBox(w, meta);
-    const double tph = p.duration / 2.0;
     const double NM = p.N * p.B * p.S;
-    // ω меняется ПЛАВНО (0.4 с разгона): θ = ∫ω dt — без скачка ε.
-    // smoothRamp u(t) = 3v²−2v³, интеграл по v: v³−v⁴/2.
-    const double w1 = p.w1, w2 = p.w2, dRamp = 0.4;
+    const double om = p.phase == 1 ? p.w2 : p.w1;
     meta.frameLabels = {"Phi", "emf", "omega"};
-    meta.frameValues = [NM, w1, w2, tph, dRamp](
-            const std::vector<Body>&, double t) {
-        const double v = ramp(t, tph, tph + dRamp);
-        const double om = w1 + (w2 - w1) * v * v * (3 - 2 * v);
-        double th;   // θ = ∫ω dt — непрерывно сквозь разгон
-        if (t <= tph) th = w1 * t;
-        else if (t <= tph + dRamp)
-            th = w1 * tph + w1 * (t - tph) +
-                 (w2 - w1) * dRamp * (v * v * v - v * v * v * v / 2);
-        else
-            th = w1 * tph + w1 * dRamp +
-                 (w2 - w1) * dRamp * 0.5 + w2 * (t - tph - dRamp);
-        return std::vector<double>{NM * std::cos(th),
-                                   NM * om * std::sin(th), om};
+    meta.frameValues = [NM, om](const std::vector<Body>&, double t) {
+        return std::vector<double>{NM * std::cos(om * t),
+                                   NM * om * std::sin(om * t), om};
     };
     meta.totalEnergy = [](const std::vector<Body>&) { return 0.0; };
-    meta.hudValues = {{"B", p.B}, {"S", p.S}, {"N", (double)p.N},
+    meta.hudValues = {{"phase", double(p.phase)}, {"B", p.B},
+                      {"S", p.S}, {"N", (double)p.N},
                       {"w1", p.w1}, {"w2", p.w2}, {"PhM", NM}};
     meta.fields = {
+        {"phase", "подсцена (скорость)", "", 0, 1, 1,
+         double(p.phase),
+         {"медленно: ω₁", "быстро: ω₂ (ε_max ∝ ω)"}},
         {"B", "индукция поля B", "Тл", 0.05, 0.5, 0.05, p.B},
         {"S", "площадь рамки S", "м²", 0.002, 0.02, 0.002, p.S},
-        {"w2", "угловая скорость фазы 2 ω₂", "рад/с", 1, 5, 0.5,
+        {"w2", "угловая скорость ω₂ (быстро)", "рад/с", 1, 5, 0.5,
          p.w2},
         {"duration", "длительность прогона", "с", 6, 14, 1,
          p.duration},
@@ -758,10 +758,11 @@ SceneMeta buildMgLenz(World& w, const MgLenzParams& p) {
     meta.title = "Правило Ленца: магнит и кольцо";
     char sub[300];
     std::snprintf(sub, sizeof(sub),
-                  "Φ_max = %.2f мВб · R = %.0f мОм · фаза 1: входит "
-                  "(Φ ↑, I против) · фаза 2: покой (I = 0) · "
-                  "фаза 3: выходит (Φ ↓, I поддерживает)",
-                  p.PhiMax * 1e3, p.Rc * 1e3);
+                  "Φ_max = %.2f мВб · R = %.0f мОм · %s",
+                  p.PhiMax * 1e3, p.Rc * 1e3,
+                  p.phase == 0 ? "магнит ВХОДИТ: Φ ↑, ток против"
+                  : p.phase == 1 ? "магнит ПОКОИТСЯ: Φ = const, I = 0"
+                                 : "магнит ВЫХОДИТ: Φ ↓, I поддерживает");
     meta.subtitle = sub;
     meta.notes = "Индукционный ток ВСЕГДА такого направления, "
                  "чтобы ПРОТИВОДЕЙСТВОВАТЬ причине, его вызывающей "
@@ -802,20 +803,20 @@ SceneMeta buildMgLenz(World& w, const MgLenzParams& p) {
     meta.duration = p.duration;
     meta.sampleEvery = 1;
     addViewBox(w, meta);
-    // Позиция магнита: входит (0→1) → пауза → выходит (1→0);
-    // поток Φ(x) = Φ_max·x³ (нарастает резче к центру кольца)
-    const double tph = p.duration / 3.0;
+    // Позиция магнита по выбранной подсцене: входит (x: 0→1),
+    // покоится (x = 1) или выходит (x: 1→0); поток Φ(x) = Φ_max·x³
+    // (нарастает резче к центру кольца)
+    const double dur = p.duration;
     const double PhM = p.PhiMax, Rc = p.Rc;
     meta.frameLabels = {"Phi", "I", "x"};
-    meta.frameValues = [PhM, Rc, tph](const std::vector<Body>&,
-                                      double t) {
-        // глубина входа x(t): 0→1 (вход) · 1 (пауза) · 1→0 (выход)
+    meta.frameValues = [PhM, Rc, dur, ph = double(p.phase)](
+            const std::vector<Body>&, double t) {
+        // глубина входа x(t) по подсцене
         const auto xAt = [&](double tt) {
-            if (tt < tph)
-                return smoothRamp(tt, 0.1 * tph, 0.95 * tph);
-            if (tt < 2 * tph) return 1.0;
-            return 1.0 - smoothRamp(tt, 2 * tph + 0.05 * tph,
-                                     2 * tph + 0.95 * tph);
+            const double u = smoothRamp(tt, 0.1 * dur, 0.95 * dur);
+            if (ph == 0.0) return u;          // входит: 0 → 1
+            if (ph == 1.0) return 1.0;       // покоится внутри
+            return 1.0 - u;                   // выходит: 1 → 0
         };
         const double x = xAt(t);
         const double Phi = PhM * x * x * x;   // Вб
@@ -827,8 +828,12 @@ SceneMeta buildMgLenz(World& w, const MgLenzParams& p) {
         return std::vector<double>{Phi * 1e3, I, x};  // мВб, мА, x
     };
     meta.totalEnergy = [](const std::vector<Body>&) { return 0.0; };
-    meta.hudValues = {{"PhiMax", p.PhiMax * 1e3}, {"Rc", p.Rc * 1e3}};
+    meta.hudValues = {{"phase", double(p.phase)},
+                      {"PhiMax", p.PhiMax * 1e3}, {"Rc", p.Rc * 1e3}};
     meta.fields = {
+        {"phase", "подсцена (магнит)", "", 0, 2, 1, double(p.phase),
+         {"входит: Φ ↑, ток против", "покоится: I = 0",
+          "выходит: Φ ↓, ток следом"}},
         {"PhiMax", "максимальный поток Φ_max", "мВб", 0.1, 2, 0.1,
          p.PhiMax * 1e3},
         {"duration", "длительность прогона", "с", 6, 15, 1,
@@ -842,6 +847,7 @@ SceneMeta buildMgLenz(World& w, const MgLenzParams& p) {
 MgAmpereParams makeMgAmpereParams(
     const std::map<std::string, double>& in) {
     MgAmpereParams p;
+    p.phase = (int)get(in, "phase", p.phase);
     p.B = get(in, "B", p.B);
     p.Imax = get(in, "Imax", p.Imax);
     p.l = get(in, "l", p.l);
@@ -870,6 +876,7 @@ MgLorentzParams makeMgLorentzParams(
 MgFieldParams makeMgFieldParams(
     const std::map<std::string, double>& in) {
     MgFieldParams p;
+    p.phase = (int)get(in, "phase", p.phase);
     p.Imax = get(in, "Imax", p.Imax);
     p.n = get(in, "n", p.n);
     p.mu = get(in, "mu", p.mu);
@@ -879,6 +886,7 @@ MgFieldParams makeMgFieldParams(
 MgWiresParams makeMgWiresParams(
     const std::map<std::string, double>& in) {
     MgWiresParams p;
+    p.phase = (int)get(in, "phase", p.phase);
     p.I = get(in, "I", p.I);
     p.squeeze = get(in, "squeeze", p.squeeze);
     p.duration = get(in, "duration", p.duration);
@@ -887,6 +895,7 @@ MgWiresParams makeMgWiresParams(
 MgFluxParams makeMgFluxParams(
     const std::map<std::string, double>& in) {
     MgFluxParams p;
+    p.phase = (int)get(in, "phase", p.phase);
     p.B = get(in, "B", p.B);
     p.S = get(in, "S", p.S);
     p.w2 = get(in, "w2", p.w2);
@@ -914,6 +923,7 @@ MgRlParams makeMgRlParams(
 MgLenzParams makeMgLenzParams(
     const std::map<std::string, double>& in) {
     MgLenzParams p;
+    p.phase = (int)get(in, "phase", p.phase);
     // UI — в мВб; дефолт структуры (Вб) переводим в мВб для get
     p.PhiMax = get(in, "PhiMax", p.PhiMax * 1e3) / 1e3;
     p.duration = get(in, "duration", p.duration);

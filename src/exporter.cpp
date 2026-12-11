@@ -321,14 +321,20 @@ std::string exportSceneJson(const scenes::SceneMeta& meta, World& world,
     for (size_t i = 0; i < meta.fields.size(); ++i) {
         const auto& p = meta.fields[i];
         // value — фактическое (клампнутое) значение параметра.
+        // choices — выбор подсцены (не пусто → UI рисует <select>).
         std::snprintf(buf, sizeof(buf),
                       "  {\"name\": \"%s\", \"label\": \"%s\", \"unit\": \"%s\", "
                       "\"min\": %.10g, \"max\": %.10g, \"step\": %.10g, "
-                      "\"value\": %.10g}%s\n",
+                      "\"value\": %.10g, \"choices\": [",
                       esc(p.name).c_str(), esc(p.label).c_str(),
-                      esc(p.unit).c_str(), p.min, p.max, p.step, p.value,
-                      i + 1 < meta.fields.size() ? "," : "");
+                      esc(p.unit).c_str(), p.min, p.max, p.step, p.value);
         f += buf;
+        for (size_t q = 0; q < p.choices.size(); ++q) {
+            f += "\"" + esc(p.choices[q]) + "\"" +
+                 (q + 1 < p.choices.size() ? "," : "");
+        }
+        f += std::string("]}") +
+             (i + 1 < meta.fields.size() ? "," : "") + "\n";
     }
     f += "],\n\"frames\": [\n";
 

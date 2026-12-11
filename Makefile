@@ -24,7 +24,7 @@ else
 endif
 
 CXX      ?= g++
-CXXFLAGS ?= -std=c++20 -O2 -Wall -Wextra -Wpedantic
+CXXFLAGS ?= -std=c++20 -O2 -Wall -Wextra -Wpedantic -Wno-missing-field-initializers
 INCLUDES  = -Iinclude -Ithird_party
 BUILD    ?= build
 BIN       ?= bin
@@ -123,6 +123,8 @@ SCENES = uniform avg_speed accel decel uturn free_fall horiz_throw \
 	dc_vacuum dc_meters \
 	mg_ampere mg_coil mg_lorentz mg_field mg_wires \
 	mg_flux mg_rod mg_rl mg_lenz \
+	osc_harm osc_pendulum osc_spring osc_wave osc_lc \
+	osc_ac osc_xc osc_trans osc_em \
 	angled_throw river_crossing circular stars oscillator ballistics
 
 viewer: $(CLI)

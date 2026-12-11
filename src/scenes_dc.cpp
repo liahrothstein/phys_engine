@@ -78,21 +78,32 @@ constexpr double kE = 1.6e-19;   // Кл, элементарный заряд
 } // namespace
 
 // ============ Сила тока: I = q/t, I_ср = q/t ============
-// Прогон из двух фаз: t < t₁ ток I₁, дальше I₂ (скачок). Заряд q —
-// площадь под графиком I(t) (кусочно-линейно), средний ток
-// I_ср = q/t. Ключевое наблюдение: I ≠ I_ср — средний ток считают
-// по ЗАРЯДУ, а не как среднее арифметическое токов фаз.
+// Подсцены (выбор слева): «обе фазы» (I₁ → I₂ — средний ток
+// считают по ЗАРЯДУ, не как среднее токов), «фаза 1: I₁» и
+// «фаза 2: I₂» — каждый ток отдельным прогоном.
 SceneMeta buildDcCurrent(World& w, const DcCurrentParams& p) {
     SceneMeta meta;
     meta.id = "dc_current";
     meta.section = "dc";
     meta.title = "Сила тока: I = q/t";
-    char sub[220];
-    std::snprintf(sub, sizeof(sub),
-                  "фаза 1: I₁ = %.1f А до t₁ = %.1f с · фаза 2: I₂ = %.1f А"
-                  " · за прогон q = I₁t₁ + I₂(t−t₁) = %.1f Кл",
-                  p.I1, p.t1, p.I2,
-                  p.I1 * p.t1 + p.I2 * (p.duration - p.t1));
+    char sub[260];
+    if (p.phase == 1)
+        std::snprintf(sub, sizeof(sub),
+                      "фаза 1: I₁ = %.1f А весь прогон · q = I₁t = %.1f Кл"
+                      " · I_ср = q/t = I₁",
+                      p.I1, p.I1 * p.duration);
+    else if (p.phase == 2)
+        std::snprintf(sub, sizeof(sub),
+                      "фаза 2: I₂ = %.1f А весь прогон · q = I₂t = %.1f Кл"
+                      " · I_ср = q/t = I₂",
+                      p.I2, p.I2 * p.duration);
+    else
+        std::snprintf(sub, sizeof(sub),
+                      "обе фазы: I₁ = %.1f А до t₁ = %.1f с · потом "
+                      "I₂ = %.1f А · за прогон q = I₁t₁ + I₂(t−t₁) = "
+                      "%.1f Кл",
+                      p.I1, p.t1, p.I2,
+                      p.I1 * p.t1 + p.I2 * (p.duration - p.t1));
     meta.subtitle = sub;
     meta.notes = "Сила тока — ЗАРЯД в единицу времени: I = q/t. Две "
                  "фазы: сначала I₁, потом I₂ — на панели q растёт "
@@ -121,19 +132,27 @@ SceneMeta buildDcCurrent(World& w, const DcCurrentParams& p) {
     meta.duration = p.duration;
     meta.sampleEvery = 1;
     addViewBox(w, meta);
-    const double I1 = p.I1, I2 = p.I2, t1 = p.t1;
+    const double I1 = p.I1, I2 = p.I2, t1 = p.t1, ph = p.phase;
     meta.frameLabels = {"q", "I", "Iavg"};
-    meta.frameValues = [I1, I2, t1](const std::vector<Body>&,
-                                    double t) {
-        const double I = t < t1 ? I1 : I2;
-        const double q = t < t1 ? I1 * t : I1 * t1 + I2 * (t - t1);
-        // кадр t = 0: предел q/t → ток фазы 1 (не 0/0 = NaN)
-        const double avg = t > 1e-12 ? q / t : I1;
+    meta.frameValues = [I1, I2, t1, ph](const std::vector<Body>&,
+                                        double t) {
+        double I, q;
+        if (ph == 1.0) { I = I1; q = I1 * t; }
+        else if (ph == 2.0) { I = I2; q = I2 * t; }
+        else {
+            I = t < t1 ? I1 : I2;
+            q = t < t1 ? I1 * t : I1 * t1 + I2 * (t - t1);
+        }
+        // кадр t = 0: предел q/t → ток фазы (не 0/0 = NaN)
+        const double avg = t > 1e-12 ? q / t : I;
         return std::vector<double>{q, I, avg};
     };
     meta.totalEnergy = [](const std::vector<Body>&) { return 0.0; };
-    meta.hudValues = {{"I1", p.I1}, {"I2", p.I2}, {"t1", p.t1}};
+    meta.hudValues = {{"phase", double(p.phase)}, {"I1", p.I1},
+                      {"I2", p.I2}, {"t1", p.t1}};
     meta.fields = {
+        {"phase", "подсцена", "", 0, 2, 1, double(p.phase),
+         {"обе фазы: I₁ → I₂", "фаза 1: I₁", "фаза 2: I₂"}},
         {"I1", "ток фазы 1 I₁", "А", 0.5, 8, 0.5, p.I1},
         {"I2", "ток фазы 2 I₂", "А", 0.5, 8, 0.5, p.I2},
         {"t1", "длительность фазы 1 t₁", "с", 0.5, 4, 0.5, p.t1},
@@ -547,23 +566,25 @@ SceneMeta buildDcFull(World& w, const DcFullParams& p) {
 }
 
 // ============ Источники: ε₁+ε₂ и ε₁−ε₂ ============
-// Три фазы: (1) один источник ε₁; (2) второй ПОДКЛЮЧЁН СОГЛАСОВАННО —
-// ЭДС складываются ε = ε₁+ε₂, внутренние тоже: r = r₁+r₂ = 2r; (3)
-// второй ПЕРЕВЕРНУТ (встречно): ε = ε₁−ε₂, но r всё ещё 2r. Ток
-// I = ε_экв/(R + 2r).
+// Подсцены (выбор слева): (0) один источник ε₁; (1) второй
+// ПОДКЛЮЧЁН СОГЛАСОВАННО — ЭДС складываются ε = ε₁+ε₂, внутренние
+// тоже: r = r₁+r₂ = 2r; (2) второй ПЕРЕВЕРНУТ (встречно):
+// ε = ε₁−ε₂, но r всё ещё 2r. Ток I = ε_экв/(R + r_экв).
 SceneMeta buildDcBatteries(World& w, const DcBatteriesParams& p) {
     SceneMeta meta;
     meta.id = "dc_batteries";
     meta.section = "dc";
     meta.title = "Источники: ε₁±ε₂";
     char sub[280];
+    const double phE = p.phase == 1 ? p.emf1 + p.emf2
+                    : p.phase == 2 ? p.emf1 - p.emf2 : p.emf1;
+    const double phR = p.phase == 0 ? p.rr : 2 * p.rr;
     std::snprintf(sub, sizeof(sub),
                   "ε₁ = %.0f В, ε₂ = %.0f В, r₁ = r₂ = %.1f Ом, R = "
-                  "%.0f Ом · фазы: ε = ε₁ → ε₁+ε₂ → ε₁−ε₂ · I = "
-                  "ε_экв/(R+r): %.2f → %.2f → %.2f А",
-                  p.emf1, p.emf2, p.rr, p.R, p.emf1 / (p.R + p.rr),
-                  (p.emf1 + p.emf2) / (p.R + 2 * p.rr),
-                  (p.emf1 - p.emf2) / (p.R + 2 * p.rr));
+                  "%.0f Ом · ε_экв = %.0f В, r_экв = %.1f Ом → "
+                  "I = ε_экв/(R+r_экв) = %.2f А",
+                  p.emf1, p.emf2, p.rr, p.R, phE, phR,
+                  phE / (p.R + phR));
     meta.subtitle = sub;
     meta.notes = "Соединение источников: согласованно (плюс к минусу) "
                  "— ЭДС СКЛАДЫВАЮТСЯ: ε = ε₁+ε₂, внутренние "
@@ -594,28 +615,30 @@ SceneMeta buildDcBatteries(World& w, const DcBatteriesParams& p) {
     meta.duration = p.duration;
     meta.sampleEvery = 1;
     addViewBox(w, meta);
-    const double e1 = p.emf1, e2 = p.emf2, R = p.R, rr = p.rr,
-                 dur = p.duration;
+    const double e1 = p.emf1, e2 = p.emf2, R = p.R, rr = p.rr;
     meta.frameLabels = {"emf", "I", "Ukl"};
-    meta.frameValues = [e1, e2, R, rr, dur](
-                           const std::vector<Body>&, double t) {
+    meta.frameValues = [e1, e2, R, rr, ph = double(p.phase)](
+                           const std::vector<Body>&, double) {
         double e, rIn;
-        if (t < dur / 3.0) { e = e1; rIn = rr; }
-        else if (t < 2.0 * dur / 3.0) { e = e1 + e2; rIn = 2 * rr; }
-        else { e = e1 - e2; rIn = 2 * rr; }
+        if (ph == 1.0) { e = e1 + e2; rIn = 2 * rr; }  // согласованно
+        else if (ph == 2.0) { e = e1 - e2; rIn = 2 * rr; }  // встречно
+        else { e = e1; rIn = rr; }                     // одна батарея
         const double I = e / (R + rIn);
         return std::vector<double>{e, I, e - I * rIn};
     };
     meta.totalEnergy = [](const std::vector<Body>&) { return 0.0; };
-    meta.hudValues = {{"emf1", p.emf1}, {"emf2", p.emf2},
-                      {"R", p.R}, {"rr", p.rr}};
+    meta.hudValues = {{"phase", double(p.phase)}, {"emf1", p.emf1},
+                      {"emf2", p.emf2}, {"R", p.R}, {"rr", p.rr}};
     meta.fields = {
+        {"phase", "подсцена", "", 0, 2, 1, double(p.phase),
+         {"одна батарея: ε₁", "две согласованно: ε₁+ε₂",
+          "две встречно: ε₁−ε₂"}},
         {"emf1", "ЭДС первого ε₁", "В", 2, 18, 1, p.emf1},
         {"emf2", "ЭДС второго ε₂", "В", 1, 9, 0.5, p.emf2},
         {"rr", "внутреннее r каждого источника", "Ом", 0.1, 2, 0.1,
          p.rr},
         {"R", "нагрузка R", "Ом", 2, 12, 0.5, p.R},
-        {"duration", "длительность (3 фазы)", "с", 6, 12, 0.5,
+        {"duration", "длительность прогона", "с", 4, 12, 0.5,
          p.duration},
     };
     return meta;
@@ -832,48 +855,47 @@ SceneMeta buildDcElectrolysis(World& w, const DcElectrolysisParams& p) {
 }
 
 // ============ Ток в газах: ионизация и рекомбинация ============
-// Несамостоятельный разряд: ионизатор создаёт пары β (постоянно),
-// поле собирает ионы на электроды (вынос n/τ), пары гибнут
-// рекомбинацией (γn²). Баланс dn/dt = β − n/τ − γn²:
-// концентрация выходит на ПЛАТО, ток I = n/τ. Выключаем ионизатор —
-// ток спадает: без ионизатора разряд гаснет (несамостоятельный!).
+// Подсцены (выбор слева): «ионизатор включён» — пары рождаются β,
+// поле собирает ионы (вынос n/τ), рекомбинация γn²: dn/dt =
+// β − n/τ − γn² → ПЛАТО; «выключен» — старт с плато и спад:
+// без ионизатора разряд гаснет (несамостоятельный!).
 SceneMeta buildDcGas(World& w, const DcGasParams& p) {
-    const double tOff = 0.65 * p.duration;
-    // Таблица n(t): полу-неявная схема (γ-член по старому n) —
-    // стационарная точка ТОЧНО β = n/τ + γn²
+    // стационарная точка при ON: β = n/τ + γn² (положит. корень)
+    const double nPlateau =
+        (std::sqrt(1.0 / (p.tau * p.tau) + 4.0 * p.gam * p.beta) -
+         1.0 / p.tau) / (2.0 * p.gam);
+    // Таблица n(t): полу-неявная схема (γ-член по старому n).
+    // ON: рост от 0 к плато. OFF: старт с плато, спад к 0.
     const double dtT = 1.0 / 240.0;
     const int N = static_cast<int>(p.duration / dtT) + 1;
     std::vector<double> n(N);
-    n[0] = 0.0;
-    for (int k = 0; k + 1 < N; ++k) {
-        const double src = (k + 1) * dtT <= tOff ? p.beta : 0.0;
+    n[0] = p.phase == 1 ? nPlateau : 0.0;
+    const double src = p.phase == 1 ? 0.0 : p.beta;
+    for (int k = 0; k + 1 < N; ++k)
         n[k + 1] = (n[k] + dtT * src) /
                    (1.0 + dtT / p.tau + dtT * p.gam * n[k]);
-    }
     SceneMeta meta;
     meta.id = "dc_gas";
     meta.section = "dc";
     meta.title = "Ток в газах";
     char sub[260];
     std::snprintf(sub, sizeof(sub),
-                  "ионизатор β = %.0f пар/с, вынос n/τ (τ = %.1f с), "
-                  "рекомбинация γn² (γ = %.3f) · ON до t = %.1f с → "
-                  "плато %.0f пар, потом спад",
-                  p.beta, p.tau, p.gam, tOff,
-                  p.tau * (std::sqrt(1.0 + 4.0 * p.gam * p.beta *
-                                     p.tau) - 1.0) / (2.0 * p.gam));
+                  p.phase == 1
+                      ? "ионизатор ВЫКЛЮЧЕН: старт с плато %.0f пар — "
+                        "спад: разряд НЕсамостоятельный"
+                      : "ионизатор β = %.0f пар/с, вынос n/τ (τ = %.1f с)"
+                        ", рекомбинация γn² (γ = %.3f) → плато %.0f пар",
+                  p.beta, p.tau, p.gam, nPlateau);
     meta.subtitle = sub;
-    char nts[900];
-    std::snprintf(nts, sizeof(nts),
-                  "Газ — изолятор, пока нет ионов: ионизатор (УФ, "
-                  "рентген, нагрев) ОТРЫВАЕТ электроны от атомов — "
-                  "пары ион+электрон. Поле разводит их к электродам — "
-                  "ток! Но пары гибнут рекомбинацией (ион + электрон "
-                  "→ атом). Баланс: рост → ПЛАТО, где рождение = "
-                  "убыль: β = n/τ + γn². В t = %.1f с ионизатор "
-                  "ВЫКЛЮЧАЮТ: ток спадает — разряд НЕсамостоятельный "
-                  "(живёт только при внешнем ионизаторе).", tOff);
-    meta.notes = nts;
+    meta.notes = "Газ — изолятор, пока нет ионов: ионизатор (УФ, "
+                 "рентген, нагрев) ОТРЫВАЕТ электроны от атомов — "
+                 "пары ион+электрон. Поле разводит их к электродам — "
+                 "ток! Но пары гибнут рекомбинацией (ион + электрон "
+                 "→ атом). Подсцена «включён»: рост → ПЛАТО, где "
+                 "рождение = убыль: β = n/τ + γn². Подсцена "
+                 "«выключен»: старт с плато — ток спадает: разряд "
+                 "НЕсамостоятельный (живёт только при внешнем "
+                 "ионизаторе).";
     meta.theory = "Ионизация — отрыв электрона от атома (источник: "
                   "высокая температура, УФ, рентген); рекомбинация — "
                   "обратный процесс. Ток в газе с внешним ионизатором "
@@ -902,38 +924,44 @@ SceneMeta buildDcGas(World& w, const DcGasParams& p) {
         return std::vector<double>{n[k], n[k] / tau};
     };
     meta.totalEnergy = [](const std::vector<Body>&) { return 0.0; };
-    meta.hudValues = {{"tau", p.tau}, {"beta", p.beta},
-                      {"gam", p.gam}, {"toff", tOff}};
+    meta.hudValues = {{"phase", double(p.phase)}, {"tau", p.tau},
+                      {"beta", p.beta}, {"gam", p.gam}};
     meta.fields = {
+        {"phase", "подсцена (ионизатор)", "", 0, 1, 1,
+         double(p.phase),
+         {"включён: рост → плато", "выключен: разряд гаснет"}},
         {"beta", "мощность ионизатора β", "пар/с", 10, 100, 5,
          p.beta},
         {"tau", "время выноса τ", "с", 0.4, 2, 0.1, p.tau},
         {"gam", "рекомбинация γ", "", 0.002, 0.03, 0.002, p.gam},
-        {"duration", "длительность (ON 65%)", "с", 5, 10, 0.5,
+        {"duration", "длительность прогона", "с", 4, 10, 0.5,
          p.duration},
     };
     return meta;
 }
 
 // ============ Вакуумный диод: термоэлектронная эмиссия ============
-// Три фазы: (1) холодный катод — носителей нет, I ≈ 0 при любом
-// напряжении; (2) накал — термоэлектронная эмиссия (Ричардсон):
-// электроны вырываются из горячего катода, ток вырастает до
-// насыщения; (3) реверс полярности — поле запирает: I = 0.
+// Подсцены (выбор слева): (0) холодный катод — носителей нет,
+// I ≈ 0 при любом напряжении; (1) накал — термоэлектронная эмиссия
+// (Ричардсон): электроны вырываются из горячего катода, ток
+// вырастает до насыщения; (2) реверс полярности — поле запирает:
+// I = 0.
 SceneMeta buildDcVacuum(World& w, const DcVacuumParams& p) {
     const double Ua = 100.0, Th = 2400.0, Tc = 300.0,
                  Tspan = 2100.0, Th0 = 400.0;
-    const double f1 = 2.0 / 9.0, f2 = 7.0 / 9.0;   // доли фаз
     SceneMeta meta;
     meta.id = "dc_vacuum";
     meta.section = "dc";
     meta.title = "Вакуумный диод";
     char sub[250];
     std::snprintf(sub, sizeof(sub),
-                  "Uₐ = %.0f В · фазы: холодный катод (I ≈ 0) → накал "
-                  "до %.0f К (ток эмиссии → %.1f А) → реверс батареи "
-                  "(I = 0)",
-                  Ua, Th, p.In);
+                  "Uₐ = %.0f В · %s",
+                  Ua,
+                  p.phase == 0
+                      ? "холодный катод: эмиссии нет, I ≈ 0 при любом U"
+                  : p.phase == 1
+                      ? "накал до 2400 К: эмиссия → ток насыщения"
+                      : "реверс батареи: поле запирает — I = 0 (диод!)");
     meta.subtitle = sub;
     meta.notes = "В вакууме столкновений нет — ток возможен только "
                  "из-за ЭМИССИИ электронов с катода. Фаза 1: катод "
@@ -963,25 +991,34 @@ SceneMeta buildDcVacuum(World& w, const DcVacuumParams& p) {
     meta.duration = p.duration;
     meta.sampleEvery = 1;
     addViewBox(w, meta);
-    const double In = p.In, dur = p.duration;
+    const double In = p.In;
     meta.frameLabels = {"T", "Ua", "I"};
-    meta.frameValues = [In, dur, Ua, Th, Tc, Tspan, Th0, f1, f2](
+    meta.frameValues = [In, Ua, Th, Tc, Tspan, Th0,
+                        ph = double(p.phase)](
                            const std::vector<Body>&, double t) {
-        const double t1 = f1 * dur, t2 = f2 * dur;
-        double T = Tc;
-        if (t >= t1)
-            T = Tc + Tspan * (1.0 - std::exp(-(t - t1) / 1.2));
-        const double U = t < t2 ? Ua : -Ua;
-        const double I = U > 0.0
-            ? In * std::exp(-((Th - T) / Th0) * ((Th - T) / Th0))
-            : 0.0;
+        double T = Tc, U = Ua, I = 0.0;
+        if (ph == 1.0) {                 // накал с t = 0
+            T = Tc + Tspan * (1.0 - std::exp(-t / 1.2));
+            I = In * std::exp(-((Th - T) / Th0) * ((Th - T) / Th0));
+        } else if (ph == 2.0) {           // горячий, но поле встречное
+            T = Th;
+            U = -Ua;
+            I = 0.0;
+        }
+        // ph == 0: катод холодный — T = 300 К, эмиссии нет (I ≈ 1e−12)
+        if (ph == 0.0)
+            I = In * std::exp(-((Th - T) / Th0) * ((Th - T) / Th0));
         return std::vector<double>{T, U, I};
     };
     meta.totalEnergy = [](const std::vector<Body>&) { return 0.0; };
-    meta.hudValues = {{"In", p.In}, {"Ua", Ua}, {"Th", Th}};
+    meta.hudValues = {{"phase", double(p.phase)}, {"In", p.In},
+                      {"Ua", Ua}, {"Th", Th}};
     meta.fields = {
+        {"phase", "подсцена", "", 0, 2, 1, double(p.phase),
+         {"холодный катод: I ≈ 0", "накал: эмиссия → насыщение",
+          "реверс полярности: запирание"}},
         {"In", "ток насыщения I_нас", "А", 0.5, 4, 0.25, p.In},
-        {"duration", "длительность (3 фазы)", "с", 6, 12, 0.5,
+        {"duration", "длительность прогона", "с", 4, 12, 0.5,
          p.duration},
     };
     return meta;
@@ -1035,25 +1072,30 @@ SceneMeta buildDcMeters(World& w, const DcMetersParams& p) {
     meta.duration = p.duration;
     meta.sampleEvery = 1;
     addViewBox(w, meta);
-    const double U = p.U, R = p.R, RA = p.RA, dur = p.duration;
+    const double U = p.U, R = p.R, RA = p.RA;
     const double Uist = U * R / (RA + R);
     meta.frameLabels = {"Uizm", "Uist", "err"};
-    meta.frameValues = [U, R, RA, dur, Uist](
-                           const std::vector<Body>&, double t) {
-        const double RV = t < dur / 3.0 ? R / 10.0
-                        : t < 2.0 * dur / 3.0 ? R : 1.0e6;
+    meta.frameValues = [U, R, RA, Uist,
+                        ph = double(p.phase)](
+                           const std::vector<Body>&, double) {
+        const double RV = ph == 0.0 ? R / 10.0
+                        : ph == 1.0 ? R : 1.0e6;
         const double Rpar = R * RV / (R + RV);
         const double Uizm = U * Rpar / (RA + Rpar);
         return std::vector<double>{Uizm, Uist,
                                    (Uist - Uizm) / Uist * 100.0};
     };
     meta.totalEnergy = [](const std::vector<Body>&) { return 0.0; };
-    meta.hudValues = {{"R", p.R}, {"RA", p.RA}, {"U", p.U}};
+    meta.hudValues = {{"phase", double(p.phase)}, {"R", p.R},
+                      {"RA", p.RA}, {"U", p.U}};
     meta.fields = {
+        {"phase", "подсцена (прибор)", "", 0, 2, 1, double(p.phase),
+         {"R_V = R/10 (шунтирует)", "R_V = R (посредственный)",
+          "R_V = 1 МОм (почти идеален)"}},
         {"U", "напряжение источника U", "В", 3, 24, 1, p.U},
         {"R", "сопротивление участка R", "Ом", 20, 300, 10, p.R},
         {"RA", "амперметр R_A", "Ом", 1, 30, 1, p.RA},
-        {"duration", "длительность (3 фазы)", "с", 5, 9, 0.5,
+        {"duration", "длительность прогона", "с", 4, 9, 0.5,
          p.duration},
     };
     return meta;
@@ -1064,6 +1106,7 @@ SceneMeta buildDcMeters(World& w, const DcMetersParams& p) {
 DcCurrentParams makeDcCurrentParams(
     const std::map<std::string, double>& in) {
     DcCurrentParams p;
+    p.phase = (int)get(in, "phase", p.phase);
     p.I1 = get(in, "I1", p.I1);
     p.I2 = get(in, "I2", p.I2);
     p.t1 = get(in, "t1", p.t1);
@@ -1126,6 +1169,7 @@ DcFullParams makeDcFullParams(
 DcBatteriesParams makeDcBatteriesParams(
     const std::map<std::string, double>& in) {
     DcBatteriesParams p;
+    p.phase = (int)get(in, "phase", p.phase);
     p.emf1 = get(in, "emf1", p.emf1);
     p.emf2 = get(in, "emf2", p.emf2);
     p.rr = get(in, "rr", p.rr);
@@ -1161,6 +1205,7 @@ DcElectrolysisParams makeDcElectrolysisParams(
 DcGasParams makeDcGasParams(
     const std::map<std::string, double>& in) {
     DcGasParams p;
+    p.phase = (int)get(in, "phase", p.phase);
     p.beta = get(in, "beta", p.beta);
     p.tau = get(in, "tau", p.tau);
     p.gam = get(in, "gam", p.gam);
@@ -1170,6 +1215,7 @@ DcGasParams makeDcGasParams(
 DcVacuumParams makeDcVacuumParams(
     const std::map<std::string, double>& in) {
     DcVacuumParams p;
+    p.phase = (int)get(in, "phase", p.phase);
     p.In = get(in, "In", p.In);
     p.duration = get(in, "duration", p.duration);
     return p;
@@ -1177,6 +1223,7 @@ DcVacuumParams makeDcVacuumParams(
 DcMetersParams makeDcMetersParams(
     const std::map<std::string, double>& in) {
     DcMetersParams p;
+    p.phase = (int)get(in, "phase", p.phase);
     p.U = get(in, "U", p.U);
     p.R = get(in, "R", p.R);
     p.RA = get(in, "RA", p.RA);

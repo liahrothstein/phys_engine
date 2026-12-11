@@ -529,21 +529,22 @@ TEST_CASE("Динамика: вес в лифте — P = m(g±a), невесо�
     const auto stretch = [](const World& w) {
         return (w.bodies()[1].pos.y - w.bodies()[0].pos.y) - 0.6;
     };
-    // Разгон вверх (a = 3): в середине разгона весы показывают
+    // Разгон (a = 3): в середине разгона весы показывают
     // квазистатическое P = m(g+a): x = m(g+a)/k = 0.43 м.
     {
         scenes::ElevatorParams p; // m=2, a=3, k=60
+        p.phase = 1;             // подсцена «разгон»
         World w;
         auto meta = scenes::buildElevator(w, p);
         runTo(meta, w, 430); // t = 1.79 с (разгон 0.5–2 с)
         CHECK(stretch(w) == doctest::Approx(p.m * (g + p.a) / p.k).epsilon(0.05));
     }
-    // Покой в конце программы: x = mg/k.
+    // Покой: x = mg/k (подсцена «покой» — весь прогон).
     {
         scenes::ElevatorParams p;
         World w;
         auto meta = scenes::buildElevator(w, p);
-        runTo(meta, w, 1900); // t ≈ 7.9 с (покой с 5.5 с)
+        runTo(meta, w, 1900);
         CHECK(stretch(w) == doctest::Approx(p.m * g / p.k).epsilon(0.03));
     }
     // Невесомость: a = −g — свободное падение кабины, пружина
@@ -551,6 +552,7 @@ TEST_CASE("Динамика: вес в лифте — P = m(g±a), невесо�
     {
         scenes::ElevatorParams p;
         p.a = -9.81;
+        p.phase = 1;             // разгон — вниз при a < 0
         World w;
         auto meta = scenes::buildElevator(w, p);
         runTo(meta, w, 470); // t = 1.96 с (падение 0.5–2 с)
@@ -1984,23 +1986,27 @@ TEST_CASE("Полная цепь и источники: I = ε/(R+r), U_кл, ε
     CHECK(ikz == doctest::Approx(12.0).epsilon(1e-12));
     CHECK(ikz > ve[1]);
 
-    // источники: фазы ε₁ → ε₁+ε₂ → ε₁−ε₂, r складывается
+    // источники: подсцены ε₁ / ε₁+ε₂ / ε₁−ε₂, r складывается
     scenes::DcBatteriesParams pb;   // 9 В, 3 В, r=0.5, R=5
-    World wb; auto mb = scenes::buildDcBatteries(wb, pb);
+    World wb; auto mb = scenes::buildDcBatteries(wb, pb);  // одна ε₁
     CHECK(mb.id == "dc_batteries");
     const auto v1 = mb.frameValues({}, 1.0);
     CHECK(v1[0] == doctest::Approx(9.0).epsilon(1e-12));
     CHECK(v1[1] == doctest::Approx(9.0 / 5.5).epsilon(1e-12));
-    const auto v2 = mb.frameValues({}, 4.0);
+    pb.phase = 1;                   // согласованно: ε = ε₁+ε₂, r = 2r
+    World wb2; auto mb2 = scenes::buildDcBatteries(wb2, pb);
+    const auto v2 = mb2.frameValues({}, 4.0);
     CHECK(v2[0] == doctest::Approx(12.0).epsilon(1e-12));
     CHECK(v2[1] == doctest::Approx(12.0 / 6.0).epsilon(1e-12));
-    const auto v3 = mb.frameValues({}, 7.5);
+    pb.phase = 2;                   // встречно: ε = ε₁−ε₂
+    World wb3; auto mb3 = scenes::buildDcBatteries(wb3, pb);
+    const auto v3 = mb3.frameValues({}, 7.5);
     CHECK(v3[0] == doctest::Approx(6.0).epsilon(1e-12));
     CHECK(v3[1] == doctest::Approx(6.0 / 6.0).epsilon(1e-12));
-    // U_кл = ε − I·r_фазы на всех фазах
-    for (double t : {0.5, 3.5, 6.5}) {
-        const auto v = mb.frameValues({}, t);
-        const double rIn = t < 3.0 ? 0.5 : 1.0;
+    // U_кл = ε − I·r_экв на всех подсценах
+    for (const auto* mm : {&mb, &mb2, &mb3}) {
+        const auto v = mm->frameValues({}, 2.0);
+        const double rIn = mm == &mb ? 0.5 : 1.0;
         CHECK(v[2] == doctest::Approx(v[0] - v[1] * rIn)
                                     .epsilon(1e-12));
     }
@@ -2064,20 +2070,24 @@ TEST_CASE("Джоуль–Ленц R = R₀(1+αΔT); энергобаланс P
 
 TEST_CASE("Газ: плато β = n/τ + γn², спад; вакуум: Ричардсон, реверс; приборы") {
     using namespace phys;
-    scenes::DcGasParams p;   // β=40, τ=1, γ=0.01, tOff=4.55
+    scenes::DcGasParams p;   // β=40, τ=1, γ=0.01; подсцена «включён»
     World w; auto meta = scenes::buildDcGas(w, p);
     CHECK(meta.id == "dc_gas");
-    // плато (3.85 с — ON): I = n/τ, стационар β = n/τ + γn²
+    // плато (3.85 с): I = n/τ, стационар β = n/τ + γn²
     const auto vOn = meta.frameValues({}, 3.85);
     CHECK(vOn[1] == doctest::Approx(vOn[0] / 1.0).epsilon(1e-12));
     CHECK(vOn[0] / 1.0 + 0.01 * vOn[0] * vOn[0] ==
           doctest::Approx(40.0).epsilon(0.02));
     const double nOn = vOn[0];
-    // после OFF — спад к нулю (рекомбинация + вынос)
-    const auto vEnd = meta.frameValues({}, 7.0);
+    // подсцена «выключен»: старт с плато — спад к нулю
+    p.phase = 1;
+    World wg2; auto mg2 = scenes::buildDcGas(wg2, p);
+    const auto v0 = mg2.frameValues({}, 0.0);
+    CHECK(v0[0] == doctest::Approx(nOn).epsilon(0.02));
+    const auto vEnd = mg2.frameValues({}, 7.0);
     CHECK(vEnd[0] < 0.5 * nOn);
     CHECK(vEnd[0] > 0.0);
-    // монотонный рост до плато
+    // монотонный рост до плато (подсцена «включён»)
     double prev = 0.0;
     for (double t = 0.25; t <= 4.5; t += 0.25) {
         const auto v = meta.frameValues({}, t);
@@ -2085,32 +2095,39 @@ TEST_CASE("Газ: плато β = n/τ + γn², спад; вакуум: Рич�
         prev = v[0];
     }
 
-    // вакуумный диод: холодный → ноль, накал → ток, реверс → ноль
-    scenes::DcVacuumParams pv;   // In=2 А, фазы 2/7/9 с
+    // вакуумный диод: подсцены «холодный / накал / реверс»
+    scenes::DcVacuumParams pv;   // In=2 А
+    pv.phase = 0;                // холодный катод
     World wv; auto mv = scenes::buildDcVacuum(wv, pv);
     CHECK(mv.id == "dc_vacuum");
-    CHECK(mv.frameValues({}, 0.7)[2] < 1e-3);   // холодный
+    CHECK(mv.frameValues({}, 0.7)[2] < 1e-3);   // эмиссии нет
     CHECK(mv.frameValues({}, 0.7)[1] > 0.0);    // Uₐ = +100 В
-    const double Ihot = mv.frameValues({}, 4.5)[2];
+    pv.phase = 1;                // накал: термоэмиссия → насыщение
+    World wv2; auto mv2 = scenes::buildDcVacuum(wv2, pv);
+    const double Ihot = mv2.frameValues({}, 4.5)[2];
     CHECK(Ihot > 1.0);                          // термоэмиссия
-    const auto vR = mv.frameValues({}, 7.6);
+    pv.phase = 2;                // реверс батареи: заперто
+    World wv3; auto mv3 = scenes::buildDcVacuum(wv3, pv);
+    const auto vR = mv3.frameValues({}, 7.6);
     CHECK(vR[1] < 0.0);                         // реверс батареи
     CHECK(vR[2] == 0.0);                        // заперто
-    // Ричардсон: ток растёт с T резче линейного
-    const double I1 = mv.frameValues({}, 3.0)[2];
-    const double I2 = mv.frameValues({}, 5.0)[2];
-    const double T1 = mv.frameValues({}, 3.0)[0];
-    const double T2 = mv.frameValues({}, 5.0)[0];
+    // Ричардсон: ток растёт с T резче линейного (подсцена «накал»)
+    const double I1 = mv2.frameValues({}, 1.0)[2];
+    const double I2 = mv2.frameValues({}, 4.5)[2];
+    const double T1 = mv2.frameValues({}, 1.0)[0];
+    const double T2 = mv2.frameValues({}, 4.5)[0];
     CHECK(I2 > I1 * 1.5);
     CHECK(T2 > T1);
 
     // приборы: шунтирование плохим вольтметром, идеальный — правда
     scenes::DcMetersParams pm;   // U=10, R=100, RA=10
-    World wm; auto mm = scenes::buildDcMeters(wm, pm);
+    World wm; auto mm = scenes::buildDcMeters(wm, pm);  // R_V = R/10
     CHECK(mm.id == "dc_meters");
     const double Uist = 10.0 * 100.0 / 110.0;
-    for (double t : {0.7, 2.7, 5.3}) {
-        const auto v = mm.frameValues({}, t);
+    for (int ph = 0; ph <= 2; ++ph) {
+        pm.phase = ph;
+        World wmm; auto mmm = scenes::buildDcMeters(wmm, pm);
+        const auto v = mmm.frameValues({}, 1.0);
         CHECK(v[1] == doctest::Approx(Uist).epsilon(1e-12));
         CHECK(v[2] == doctest::Approx(
                   (Uist - v[0]) / Uist * 100.0).epsilon(1e-9));
@@ -2120,6 +2137,241 @@ TEST_CASE("Газ: плато β = n/τ + γn², спад; вакуум: Рич�
           doctest::Approx(10.0 * Rp / (10.0 + Rp)).epsilon(1e-12));
     CHECK(mm.frameValues({}, 0.7)[2] > 10.0);   // ошибка > 10%
     // R_V = 1 МОм: почти без шунтирования
-    const auto v3 = mm.frameValues({}, 5.3);
+    pm.phase = 2;
+    World wm3; auto mm3 = scenes::buildDcMeters(wm3, pm);
+    const auto v3 = mm3.frameValues({}, 1.0);
     CHECK(v3[0] == doctest::Approx(v3[1]).epsilon(0.002));
+}
+
+// == Колебания: физика модельных сцен (законы на каналах кадра) ==
+
+TEST_CASE("Колебания: гармонические x, v, a — сдвиги фаз и путь") {
+    using namespace phys;
+    scenes::OscHarmParams p;   // A=0.2, T=2, φ₀=0
+    World w; auto meta = scenes::buildOscHarm(w, p);
+    CHECK(meta.id == "osc_harm");
+    const double om = 2 * std::numbers::pi / p.T;
+    for (double t = 0.0; t <= 6.0; t += 0.05) {
+        const auto v = meta.frameValues({}, t);
+        // x = A cos, v = −Aω sin, a = −Aω² cos (φ₀ = 0)
+        CHECK(v[0] == doctest::Approx(p.A * std::cos(om * t)).epsilon(1e-12));
+        CHECK(v[1] == doctest::Approx(-p.A * om * std::sin(om * t)).epsilon(1e-12));
+        CHECK(v[2] == doctest::Approx(-p.A * om * om * std::cos(om * t)).epsilon(1e-12));
+        // ускорение против смещения: a·x ≤ 0 всегда
+        CHECK(v[0] * v[2] <= 1e-12);
+    }
+    // v_max = ωA — точно при x = 0 (t = T/4); a_max = Aω² при x = ±A
+    auto vq = meta.frameValues({}, p.T / 4);
+    CHECK(vq[0] == doctest::Approx(0.0).epsilon(1e-12));
+    CHECK(vq[1] == doctest::Approx(-om * p.A).epsilon(1e-12));
+    CHECK(meta.frameValues({}, 0.0)[2] ==
+          doctest::Approx(-p.A * om * om).epsilon(1e-12));
+    // путь: за период 4A, за четверть — ровно A
+    double path = 0.0;
+    double prev = p.A;                       // x(0) = A
+    for (int k = 1; k <= 240; ++k) {
+        const double x = meta.frameValues({}, k * p.T / 240.0)[0];
+        path += std::abs(x - prev); prev = x;
+    }
+    CHECK(path == doctest::Approx(4 * p.A).epsilon(1e-9));
+    CHECK(meta.frameValues({}, p.T / 4)[0] ==
+          doctest::Approx(0.0).epsilon(1e-12));
+    // φ₀ = 90°: «толкнули из равновесия» — синус
+    p.phi0 = 90.0;
+    World w2; auto m2 = scenes::buildOscHarm(w2, p);
+    CHECK(m2.frameValues({}, 0.0)[0] == doctest::Approx(0.0).epsilon(1e-12));
+    CHECK(m2.frameValues({}, p.T / 4)[0] ==
+          doctest::Approx(-p.A).epsilon(1e-12));
+}
+
+TEST_CASE("Маятники: T = 2π√(l/g), T = 2π√(m/k), x₀ = mg/k") {
+    using namespace phys;
+    // математический: подсцены «Земля / нить ×4 / Луна» (Tth = const)
+    scenes::OscPendulumParams pp;   // l=1, α₀=8°, Земля
+    World w; auto mp = scenes::buildOscPendulum(w, pp);
+    CHECK(mp.id == "osc_pendulum");
+    const double T1 = 2 * std::numbers::pi * std::sqrt(1.0 / 9.81);
+    CHECK(mp.frameValues({}, 1.0)[2] ==
+          doctest::Approx(T1).epsilon(1e-9));
+    pp.phase = 1;                    // нить ×4 → T×√4 = 2
+    World w2; auto mp2 = scenes::buildOscPendulum(w2, pp);
+    CHECK(mp2.frameValues({}, 1.0)[2] ==
+          doctest::Approx(2 * T1).epsilon(1e-9));
+    pp.phase = 2;                    // Луна (g/6) → ещё ×√6
+    World wP1; auto mp3 = scenes::buildOscPendulum(wP1, pp);
+    CHECK(mp3.frameValues({}, 1.0)[2] ==
+          doctest::Approx(T1 * std::sqrt(6.0)).epsilon(1e-9));
+    // изохронность: v_max ∝ α₀, T — нет (пересчёт при α₀ вдвое больше)
+    pp.phase = 0; pp.alpha0 = 16.0;
+    World wP2; auto mp4 = scenes::buildOscPendulum(wP2, pp);
+    CHECK(mp4.frameValues({}, 1.0)[2] ==
+          doctest::Approx(T1).epsilon(1e-9));
+    CHECK(mp4.frameValues({}, 0.25)[1] == doctest::Approx(
+              2.0 * mp.frameValues({}, 0.25)[1]).epsilon(1e-9));
+    // v_max в нижней точке (α = 0): момент t = T/4
+    const double om1 = std::sqrt(9.81);
+    CHECK(mp.frameValues({}, T1 / 4)[1] == doctest::Approx(
+              -om1 * 1.0 * 8.0 * std::numbers::pi / 180.0).epsilon(1e-9));
+
+    // пружинный (вертикальный): x₀ = mg/k; Ek+Ep = kA²/2 = const
+    scenes::OscSpringParams ps;   // m=0.4, k=10, A=0.12
+    World w3; auto ms = scenes::buildOscSpring(w3, ps);
+    CHECK(ms.id == "osc_spring");
+    const double T = 2 * std::numbers::pi * std::sqrt(0.4 / 10.0);
+    for (double t = 0.0; t <= 6.0; t += 0.05) {
+        const auto v = ms.frameValues({}, t);
+        CHECK(v[2] + v[3] == doctest::Approx(
+                  10.0 * 0.12 * 0.12 / 2).epsilon(1e-12));   // E=const
+        // x = A cos(ω₀t), v = −Aω₀ sin — период от g не зависит
+        CHECK(v[0] == doctest::Approx(
+                  0.12 * std::cos(2 * std::numbers::pi / T * t)).epsilon(1e-12));
+    }
+    CHECK(ms.frameValues({}, 0.0)[2] == doctest::Approx(0.0).epsilon(1e-12));
+    CHECK(ms.frameValues({}, 0.0)[3] == doctest::Approx(
+              10.0 * 0.12 * 0.12 / 2).epsilon(1e-12));   // Ep max = kA²/2
+    CHECK(ms.frameValues({}, T / 4)[2] == doctest::Approx(
+              10.0 * 0.12 * 0.12 / 2).epsilon(1e-12));   // Ek max = там же
+    // парсер: поля формы → СИ
+    const auto pin = scenes::makeOscSpringParams({{"m", 1.0}, {"k", 40.0}});
+    CHECK(pin.m == 1.0); CHECK(pin.k == 40.0);
+    CHECK(pin.A == 0.12);
+}
+
+TEST_CASE("Волны: λ = uT, Δφ = 2πl/λ; LC: T = 2π√(LC), сдвиг π/2") {
+    using namespace phys;
+    scenes::OscWaveParams pw;   // ν=2 Гц, u1=3 (внутри), u2=1.5
+    World w; auto mw = scenes::buildOscWave(w, pw);   // среда 1
+    CHECK(mw.id == "osc_wave");
+    CHECK(mw.frameValues({}, 1.0)[2] ==
+          doctest::Approx(3.0 / 2.0).epsilon(1e-12));
+    pw.phase = 1;                                      // среда 2
+    World w5; auto mw2 = scenes::buildOscWave(w5, pw);
+    CHECK(mw2.frameValues({}, 1.0)[2] ==
+          doctest::Approx(1.5 / 2.0).epsilon(1e-9));
+    // Δφ = 2πl/λ: l = 0.8·λ₁ = 1.2 м → 288°; в среде 2 — 576° ≡ 216°
+    const double lP = 0.8 * 1.5;
+    for (double t = 0.0; t < 2.0; t += 0.1) {
+        const auto v = mw.frameValues({}, t);
+        const double y1 = 0.12 * std::cos(2 * std::numbers::pi * 2.0 * t);
+        const double y2 = 0.12 * std::cos(2 * std::numbers::pi * 2.0 * t -
+                                          2 * std::numbers::pi * lP / v[2]);
+        CHECK(v[0] == doctest::Approx(y1).epsilon(1e-12));
+        CHECK(v[1] == doctest::Approx(y2).epsilon(1e-12));
+    }
+    // LC-контур: q=q₀cos, I=−I₀sin (π/2), T = 2π√(LC), W = const
+    // (демо-масштаб: L = 1 Гн, C = 250 мФ → T = π ≈ 3.14 с)
+    scenes::OscLcParams pl;
+    World w2; auto ml = scenes::buildOscLc(w2, pl);
+    CHECK(ml.id == "osc_lc");
+    const double om = 1.0 / std::sqrt(1.0 * 0.25);
+    const double T = 2 * std::numbers::pi / om;    // = π
+    CHECK(T == doctest::Approx(std::numbers::pi).epsilon(1e-12));
+    for (double t = 0.0; t <= 4.0; t += 0.05) {
+        const auto v = ml.frameValues({}, t);
+        // каналы: q в Кл, I в А, U в В
+        CHECK(v[0] == doctest::Approx(1.0 * std::cos(om * t)).epsilon(1e-9));
+        CHECK(v[1] == doctest::Approx(-1.0 * om * std::sin(om * t))
+              .epsilon(1e-9));
+        // W = q²/2C + LI²/2 = q₀²/2C = 2 Дж = const
+        CHECK(v[0] * v[0] / (2 * 0.25) + 1.0 * v[1] * v[1] / 2 ==
+              doctest::Approx(2.0).epsilon(1e-12));
+    }
+    // в нуле q — ток максимален (I₀ = ωq₀ = 2 А); U₀ = q₀/C = 4 В
+    const auto vz = ml.frameValues({}, T / 4);
+    CHECK(vz[0] == doctest::Approx(0.0).epsilon(1e-9));
+    CHECK(vz[1] == doctest::Approx(-2.0).epsilon(1e-6));   // А
+    CHECK(ml.frameValues({}, 0.0)[2] == doctest::Approx(
+              1.0 / 0.25).epsilon(1e-9));
+    // парсер: UI в мФ/Кл
+    const auto pli = scenes::makeOscLcParams({{"C", 50.0}, {"q0", 0.5}});
+    CHECK(pli.C == doctest::Approx(50e-3).epsilon(1e-18));
+    CHECK(pli.q0 == doctest::Approx(0.5).epsilon(1e-18));
+}
+
+TEST_CASE("~ток: I_д = I₀/√2, P = U_дI_д; X_C, X_L, ⟨p⟩ = 0") {
+    using namespace phys;
+    scenes::OscAcParams pa;   // U₀=10, R=10 → I₀=1
+    World w; auto ma = scenes::buildOscAc(w, pa);
+    CHECK(ma.id == "osc_ac");
+    double pAvg = 0.0, n = 0;
+    for (double t = 0.0; t <= 1.0; t += 1.0 / 240.0) {
+        const auto v = ma.frameValues({}, t);
+        CHECK(v[1] == doctest::Approx(v[0] / 10.0).epsilon(1e-12));
+        CHECK(v[2] == doctest::Approx(v[0] * v[1]).epsilon(1e-12));
+        pAvg += v[2]; ++n;
+    }
+    CHECK(pAvg / n == doctest::Approx(
+              10.0 * 1.0 / 2.0).epsilon(0.01));   // P̄ = U₀I₀/2
+    // действующие: I_д = I₀/√2 → P = U_д·I_д = U₀I₀/2 — тот же ответ
+    CHECK(10.0 / std::sqrt(2.0) * 1.0 / std::sqrt(2.0) ==
+          doctest::Approx(10.0 * 1.0 / 2.0).epsilon(1e-12));
+
+    // конденсатор и катушка: X_C, X_L, сдвиг фаз ±π/2, ⟨p⟩ = 0
+    scenes::OscXcParams px;   // U₀=6, ν=1, C=100мкФ, L=0.1
+    World w2; auto mx = scenes::buildOscXc(w2, px);   // конденсатор
+    CHECK(mx.id == "osc_xc");
+    const double om = 2 * std::numbers::pi;
+    const double XC = 1.0 / (om * 100e-6), XL = om * 0.1;
+    double pAvgC = 0.0, pAvgL = 0.0; n = 0;
+    px.phase = 1;                                    // катушка
+    World w6; auto ml2 = scenes::buildOscXc(w6, px);
+    for (double t = 0.0; t <= 1.0; t += 1.0 / 240.0) {
+        const auto vc = mx.frameValues({}, t);   // конденсатор
+        CHECK(vc[0] == doctest::Approx(6.0 * std::cos(om * t)).epsilon(1e-12));
+        CHECK(vc[1] == doctest::Approx(
+                  -om * 100e-6 * 6.0 * std::sin(om * t) * 1e3).epsilon(1e-9));
+        pAvgC += vc[2];
+        const auto vl = ml2.frameValues({}, t); // катушка
+        CHECK(vl[1] == doctest::Approx(
+                  -6.0 / XL * std::sin(om * t) * 1e3).epsilon(1e-9));
+        pAvgL += vl[2];
+        ++n;
+    }
+    CHECK(std::abs(pAvgC / n) < 0.05);   // ⟨p⟩ ≈ 0 — реактивные
+    CHECK(std::abs(pAvgL / n) < 0.05);
+    // амплитуды: I₀ = U₀/X при sin = ±1 (t = 0.25)
+    CHECK(std::abs(mx.frameValues({}, 0.25)[1]) ==
+          doctest::Approx(6.0 / XC * 1e3).epsilon(1e-6));
+    CHECK(mx.frameValues({}, 0.25)[0] ==
+          doctest::Approx(0.0).epsilon(1e-12));
+}
+
+TEST_CASE("Трансформатор и ЭМ-волна: U₂/U₁ = n₂/n₁, v = c/n") {
+    using namespace phys;
+    scenes::OscTransParams pt;   // U₁=12, потери 8%, повышающий
+    World w; auto mt = scenes::buildOscTrans(w, pt);
+    CHECK(mt.id == "osc_trans");
+    const double eta = 0.92, n1 = 200.0;
+    for (double t = 0.0; t <= 4.0; t += 0.1) {
+        const auto v = mt.frameValues({}, t);
+        CHECK(v[0] == doctest::Approx(12.0 * std::cos(2 * std::numbers::pi * t)).epsilon(1e-12));
+        CHECK(v[1] == doctest::Approx(12.0 * 480.0 / n1 * eta *
+                                      std::cos(2 * std::numbers::pi * t)).epsilon(1e-9));
+        CHECK(v[2] == doctest::Approx(92.0).epsilon(1e-12));
+    }
+    // понижающая подсцена: n₂ = 60 → U₂ = 12·0.3·0.92 = 3.31 В
+    pt.phase = 1;
+    World w7; auto mt2 = scenes::buildOscTrans(w7, pt);
+    CHECK(mt2.frameValues({}, 6.0)[1] == doctest::Approx(
+              12.0 * 60.0 / 200.0 * 0.92).epsilon(1e-9));
+    // идеал мощностей: I₁ = I₂·n₂/n₁ (при том же η на входе)
+    const double U2a = 12.0 * 480.0 / 200.0 * 0.92;
+    CHECK(U2a / (12.0 * 0.92) == doctest::Approx(
+              480.0 / 200.0).epsilon(1e-12));   // U₂/U₁ = n₂/n₁
+
+    // ЭМ-волна: v = c/n, n = √(εμ), λ = v/ν (ν = 0.8 Гц фикс)
+    scenes::OscEmParams pe;   // вакуум
+    World w2; auto me = scenes::buildOscEm(w2, pe);
+    CHECK(me.id == "osc_em");
+    CHECK(me.frameValues({}, 1.0)[1] == doctest::Approx(
+              2.998).epsilon(1e-6));   // вакуум: v = c (в долях 10⁸)
+    pe.phase = 1;                       // среда: ε = 2.25 → n = 1.5
+    World w8; auto me2 = scenes::buildOscEm(w8, pe);
+    CHECK(me2.frameValues({}, 1.0)[1] == doctest::Approx(
+              2.998e8 / 1.5 / 1e8).epsilon(1e-6));
+    const double lam0 = 2.998e8 / 0.8;
+    CHECK(me2.frameValues({}, 1.0)[2] == doctest::Approx(
+              lam0 / 1.5).epsilon(1e-6));
+    CHECK(me.frameValues({}, 1.0)[2] == doctest::Approx(
+              lam0).epsilon(1e-6));
 }

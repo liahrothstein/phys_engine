@@ -1265,34 +1265,40 @@ SceneMeta buildElevator(World& w, const ElevatorParams& p) {
     });
     w.setIntegrator(std::make_unique<VelocityVerlet>());
 
-    // Программа кабины (трапеция скорости): [0;0.5] покой, [0.5;2] разгон a,
-    // [2;4] равномерно, [4;5.5] торможение −a, [5.5;8] покой.
-    const double acc = p.a, t2 = 2.0, t3 = 4.0, t4 = 5.5;
+    // Программа кабины — по выбранной подсцене (выбор слева):
+    // пауза 0.5 с → разгон tAcc → равномерно → [торможение] → покой.
+    // «покой» — весь прогон P = mg; «разгон» — акцент на P = m(g+a);
+    // «равномерно» — короткий разгон, почти весь прогон cruise
+    // (P = mg); «торможение» — cruise до t = 4, затем −a (P < mg).
+    const double acc = p.a;
+    const double tAcc = p.phase == 1 ? 1.5 : 0.7;
+    const double tCruise = p.phase == 3 ? 4.0 : 1e9;
     struct Program {
-        double a, t2, t3, t4;
+        double a, tAcc, tCruise;
         // y и v кабины от времени (кусочно-квадратичная скорость)
         void at(double t, double& y, double& v) const {
-            const double t1 = 0.5;
-            if (t < t1) { y = 0.0; v = 0.0; return; }
-            if (t < t2) {
-                const double s = t - t1;
+            const double t0 = 0.5;
+            if (t < t0 || tAcc <= 0.0) { y = 0.0; v = 0.0; return; }
+            const double t1 = t0 + tAcc;
+            const double v2 = a * tAcc;
+            if (t < t1) {
+                const double s = t - t0;
                 y = 0.5 * a * s * s; v = a * s; return;
             }
-            const double y2 = 0.5 * a * (t2 - t1) * (t2 - t1);
-            const double v2 = a * (t2 - t1);
-            if (t < t3) { y = y2 + v2 * (t - t2); v = v2; return; }
-            const double y3 = y2 + v2 * (t3 - t2);
-            if (t < t4) {
-                const double s = t - t3;
-                y = y3 + v2 * s - 0.5 * a * s * s;
-                v = v2 - a * s; return;
+            const double y1 = 0.5 * a * tAcc * tAcc;
+            if (t < tCruise) { y = y1 + v2 * (t - t1); v = v2; return; }
+            const double y2 = y1 + v2 * (tCruise - t1);
+            const double s = t - tCruise;
+            if (s < v2 / a) {
+                y = y2 + v2 * s - 0.5 * a * s * s; v = v2 - a * s;
+            } else {
+                const double s0 = v2 / a;
+                y = y2 + v2 * s0 - 0.5 * a * s0 * s0;
+                v = 0.0;
             }
-            const double s4 = t4 - t3;
-            y = y3 + v2 * s4 - 0.5 * a * s4 * s4;
-            v = 0.0;
         }
     };
-    const Program prog{acc, t2, t3, t4};
+    const Program prog{p.phase == 0 ? 0.0 : acc, tAcc, tCruise};
     const double tEnd = 8.0;
 
     SceneMeta meta;
@@ -1309,32 +1315,26 @@ SceneMeta buildElevator(World& w, const ElevatorParams& p) {
     const double P0 = p.m * p.g;
     const double Pup = p.m * (p.g + std::abs(acc));
     const double kOver = Pup / P0;
+    const char* phName = p.phase == 0 ? "покой"
+                       : p.phase == 1 ? "разгон вверх"
+                       : p.phase == 2 ? "равномерно"
+                                     : "торможение";
     char sub[300];
     std::snprintf(sub, sizeof(sub),
-                  "m = %.1f кг, a = %.1f м/с²: P₀ = mg = %.1f Н; при разгоне "
-                  "вверх P = m(g+a) = %.1f Н (перегрузка %.2f); при a = −g "
-                  "вниз — невесомость",
-                  p.m, acc, P0, p.m * (p.g + acc), kOver);
+                  "m = %.1f кг, a = %.1f м/с² · стадия «%s»: P₀ = mg = "
+                  "%.1f Н; при разгоне P = m(g+a) = %.1f Н (перегрузка "
+                  "%.2f); при торможении P = m(g−a)",
+                  p.m, std::abs(acc), phName, P0,
+                  p.m * (p.g + std::abs(acc)), kOver);
     meta.subtitle = sub;
-    meta.notes = "Кабина: покой → разгон → равномерно → торможение → покой. "
-                 "Вес P = F_упр = k·x — жёлтая стрелка: при разгоне вверх "
-                 "пружина растянута сильнее (перегрузка k = P/P₀), при "
-                 "спуске — слабее. Поставьте a = −9.81: кабина падает "
-                 "свободно, пружина сжимается, P = 0 — невесомость. "
-                 "Вес не рисуют — рисуют равную ему силу упругости.";
-    meta.theory = "Весом тела называют силу, с которой тело действует на "
-                  "опору или подвес. Вес — сила (в ньютонах), а не масса "
-                  "(в килограммах); обозначается P. При ускоренном движении "
-                  "опоры или подвеса вес меняется: P = m(g + a) при "
-                  "ускорении вверх (перегрузка), P = m(g − a) при ускорении "
-                  "вниз. Перегрузка — безразмерное отношение k = P/P₀, где "
-                  "P₀ = mg — вес в покое. Когда вес равен нулю, наступает "
-                  "невесомость: тело не действует на опору. Важное: вес и "
-                  "сила реакции опоры равны по величине и противоположны "
-                  "по направлению, но приложены к разным телам — их нельзя "
-                  "складывать. Чтобы найти вес, сначала находят силу "
-                  "реакции опоры или натяжение, затем применяют III закон "
-                  "Ньютона.";
+    meta.notes = "Стадии кабины выбираются слева: «покой» — вес P₀ = mg; "
+                 "«разгон» — перегрузка: P = m(g+a) (пружина весов "
+                 "растянута сильнее, жёлтая стрелка длиннее); "
+                 "«равномерно» — как ни быстро едем, P = mg; "
+                 "«торможение» — потеря веса: P = m(g−a), при a → g — "
+                 "невесомость. Поставьте a = −g: кабина падает свободно, "
+                 "пружина сжимается, P = 0. Вес не рисуют — рисуют "
+                 "равную ему силу упругости.";
     meta.formulas = {
         {"P = m(g + a)", "вес при ускорении опоры вверх (перегрузка)"},
         {"P = m(g − a)", "вес при ускорении вниз"},
@@ -1356,7 +1356,11 @@ SceneMeta buildElevator(World& w, const ElevatorParams& p) {
         {"кабина", 0.0, 2.4, true, "#9aa4b8", "#4a5568", "#9aa4b8", false,
          "cabin", 0.0},
     };
+    meta.hudValues = {{"phase", double(p.phase)}};
     meta.fields = {
+        {"phase", "стадия кабины", "", 0, 3, 1, double(p.phase),
+         {"покой: P = mg", "разгон: P = m(g+a)", "равномерно: P = mg",
+          "торможение: P = m(g−a)"}},
         {"m", "масса груза", "кг", 0.5, 10.0, 0.1, p.m},
         {"a", "ускорение лифта (−g — невесом.)", "м/с²", -9.81, 6.0, 0.1, p.a},
         {"k", "жёсткость весов", "Н/м", 10.0, 300.0, 1.0, p.k},
@@ -1394,6 +1398,7 @@ ElevatorParams makeElevatorParams(const std::map<std::string, double>& in) {
         return v;
     };
     ElevatorParams p;
+    p.phase = (int)field("phase", get(in, "phase", p.phase));
     p.m = field("m", get(in, "m", p.m));
     p.a = field("a", get(in, "a", p.a));
     p.k = field("k", get(in, "k", p.k));

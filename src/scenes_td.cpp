@@ -179,17 +179,34 @@ SceneMeta buildTdPhases(World& w, const TdPhasesParams& p) {
     meta.id = "td_phases";
     meta.section = "td";
     meta.title = "Фазовые превращения: плато λ и L";
+    static const char* phNames[6] = {
+        "весь ход: лёд → пар (5 стадий)", "нагрев льда до 0 °C",
+        "ПЛАВЛЕНИЕ: плато 0 °C (Q = λm)",
+        "нагрев воды до 100 °C",
+        "КИПЕНИЕ: плато 100 °C (Q = Lm)", "перегрев пара +20 K"};
+    const double dQarr[5] = {Q1, Q2, Q3, Q4, Q5};
+    // эффективная мощность горелки отдельной стадии: её Q за dur
+    const double Peff =
+        dQarr[std::clamp(p.phase - 1, 0, 4)] / dur;
     char sub[230];
-    std::snprintf(sub, sizeof(sub),
-                  "m = %.0f г, лёд %+.0f °C → пар · 5 стадий ПОРОВНУ "
-                  "по %.0f с (мощности %.1f / %.0f / %.0f / %.0f / "
-                  "%.1f кВт) — плато λ и L видны, как в теории",
-                  p.m * 1000, p.T0, ts, P1 / 1000, P2 / 1000,
-                  P3 / 1000, P4 / 1000, P5 / 1000);
+    if (p.phase == 0)
+        std::snprintf(sub, sizeof(sub),
+                      "m = %.0f г, лёд %+.0f °C → пар · 5 стадий "
+                      "ПОРОВНУ по %.0f с (мощности %.1f / %.0f / "
+                      "%.0f / %.0f / %.1f кВт) — плато λ и L видны",
+                      p.m * 1000, p.T0, ts, P1 / 1000, P2 / 1000,
+                      P3 / 1000, P4 / 1000, P5 / 1000);
+    else
+        std::snprintf(sub, sizeof(sub),
+                      "m = %.0f г · стадия: %s · горелка %.1f кВт "
+                      "за %.0f с",
+                      p.m * 1000, phNames[p.phase], Peff / 1000, dur);
     meta.subtitle = sub;
     meta.notes = "Пять стадий: нагрев льда → ПЛАВЛЕНИЕ (Q = λm) → "
                  "нагрев воды → КИПЕНИЕ (Q = Lm) → нагрев пара. Пока "
-                 "идёт переход, термометр СТОИТ на месте. Для "
+                 "идёт переход, термометр СТОИТ на месте. Стадии "
+                 "выбираются слева: «весь ход» — лестница T(Q) с "
+                 "двумя плато; отдельная стадия — только она. Для "
                  "наглядности время растянуто ПОРОВНУ, а мощность "
                  "горелки ПОДСТРОЕНА: смотри на пламя — кипение "
                  "«ест» в 5.4 раза больше мощности, чем нагрев воды, "
@@ -224,9 +241,11 @@ SceneMeta buildTdPhases(World& w, const TdPhasesParams& p) {
     meta.duration = dur;
     meta.sampleEvery = 2;
     meta.hudValues = {
+        {"phase", double(p.phase)},
         {"m", p.m}, {"T0", p.T0}, {"ts", ts}, {"dur", dur},
         {"lambda", kLambda}, {"L", kVap},
         {"P1", P1}, {"P2", P2}, {"P3", P3}, {"P4", P4}, {"P5", P5},
+        {"Peff", p.phase == 0 ? 0.0 : Peff},
     };
     // Вещество в сосуде: вид меняет drawTdScene по стадии (лёд →
     // вода → пузыри → пар). Тела — границы вида.
@@ -234,10 +253,16 @@ SceneMeta buildTdPhases(World& w, const TdPhasesParams& p) {
     addBlock(w, meta, "", {4.6, 0.15}, 0.01, "", "");
     meta.frameLabels = {"T", "Q"};
     meta.frameValues = [m = p.m, T0 = p.T0, ts, Q1, Q2, Q3, Q4,
-                        Qall](const std::vector<Body>&, double t) {
-        const double u = std::clamp(t / ts, 0.0, 5.0); // стадия 0..4
-        const int seg = std::min(4, (int)u);
-        const double f = u - seg;                      // доля стадии
+                        Qall, dur, ph = double(p.phase)](
+            const std::vector<Body>&, double t) {
+        // «весь ход» — стадии по ts; отдельная стадия — она одна
+        // на всю длительность (f = t/dur)
+        const int seg = ph < 0.5
+            ? std::min(4, (int)std::clamp(t / ts, 0.0, 5.0))
+            : (int)ph - 1;
+        const double f = ph < 0.5
+            ? std::clamp(t / ts, 0.0, 5.0) - seg
+            : std::clamp(t / dur, 0.0, 1.0);
         const double q0[5] = {0.0, Q1, Q1 + Q2, Q1 + Q2 + Q3,
                                Q1 + Q2 + Q3 + Q4};
         const double dQ[5] = {Q1, Q2, Q3, Q4,
@@ -258,6 +283,9 @@ SceneMeta buildTdPhases(World& w, const TdPhasesParams& p) {
     // Баланс: теплосодержание вещества = подведённое тепло (в кадрах)
     meta.totalEnergy = [](const std::vector<Body>&) { return 0.0; };
     meta.fields = {
+        {"phase", "подсцена (стадия)", "", 0, 5, 1, double(p.phase),
+         {"весь ход: 5 стадий", "нагрев льда", "плавление (λ)",
+          "нагрев воды", "кипение (L)", "нагрев пара"}},
         {"m", "масса вещества m", "кг", 0.05, 0.3, 0.01, p.m},
         {"T0", "начальная T₀ льда", "°C", -40, -5, 1, p.T0},
         {"duration", "длительность (0 — авто 15 с)", "с", 0, 60, 1,
@@ -1038,6 +1066,8 @@ TdCapacityParams makeTdCapacityParams(
 TdPhasesParams makeTdPhasesParams(
     const std::map<std::string, double>& in) {
     TdPhasesParams p;
+    p.phase = (int)clampTo({"", "", "", 0, 5, 1, 0},
+                           get(in, "phase", 0.0));
     p.m = clampTo({"", "", "", 0.05, 0.3, 0.01, 0},
                   get(in, "m", 0.1));
     p.P = clampTo({"", "", "", 5000, 50000, 500, 0},

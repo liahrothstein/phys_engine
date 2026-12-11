@@ -1399,6 +1399,24 @@ bool buildScene(const std::string& id, const std::map<std::string, double>& para
         meta = buildMgRl(world, makeMgRlParams(params));
     } else if (id == "mg_lenz") {
         meta = buildMgLenz(world, makeMgLenzParams(params));
+    } else if (id == "osc_harm") {
+        meta = buildOscHarm(world, makeOscHarmParams(params));
+    } else if (id == "osc_pendulum") {
+        meta = buildOscPendulum(world, makeOscPendulumParams(params));
+    } else if (id == "osc_spring") {
+        meta = buildOscSpring(world, makeOscSpringParams(params));
+    } else if (id == "osc_wave") {
+        meta = buildOscWave(world, makeOscWaveParams(params));
+    } else if (id == "osc_lc") {
+        meta = buildOscLc(world, makeOscLcParams(params));
+    } else if (id == "osc_ac") {
+        meta = buildOscAc(world, makeOscAcParams(params));
+    } else if (id == "osc_xc") {
+        meta = buildOscXc(world, makeOscXcParams(params));
+    } else if (id == "osc_trans") {
+        meta = buildOscTrans(world, makeOscTransParams(params));
+    } else if (id == "osc_em") {
+        meta = buildOscEm(world, makeOscEmParams(params));
     } else if (id == "dc_current") {
         meta = buildDcCurrent(world, makeDcCurrentParams(params));
     } else if (id == "dc_density") {

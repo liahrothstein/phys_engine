@@ -1295,6 +1295,8 @@ function draw() {
     hydroOverlays.push(() => drawDcScene(scene, st, view, w, h));
   if (scene.section === "mg")
     hydroOverlays.push(() => drawMgScene(scene, st, view, w, h));
+  if (scene.section === "osc")
+    hydroOverlays.push(() => drawOscScene(scene, st, view, w, h));
 
   // ---------- Статика: «мебель» сцены (за телами) ----------
   // Криволинейные дорожки (три вида равновесия): параболы + штриховка
@@ -4192,10 +4194,14 @@ function drawTdScene(scene, st, view, w, h) {
   // ---- Фазовые превращения: кастрюля с веществом + плато ----
   if (scene.id === "td_phases") {
     const T = val(0), Q = val(1);
-    // стадия — по ВРЕМЕНИ: 5 стадий поровну (ts из hud), а не по T
+    // стадия — по ВЫБОРУ СЛЕВА: «весь ход» (0) — 5 стадий поровну
     const ts = hud.ts || 3;
-    const ph = Math.min(4, Math.floor(t / ts));
-    const pw = [hud.P1, hud.P2, hud.P3, hud.P4, hud.P5][ph] || 25000;
+    const phSel = Math.round(hud.phase || 0);
+    const ph = phSel === 0 ? Math.min(4, Math.floor(t / ts))
+                           : phSel - 1;
+    const pw = phSel === 0
+        ? [hud.P1, hud.P2, hud.P3, hud.P4, hud.P5][ph] || 25000
+        : (hud.Peff || 25000);
     const L = P(1.55, 1.5), Rr = P(3.25, 1.5),
           Rb = P(3.25, 0.42), Lb = P(1.55, 0.42);
     // содержимое по СТАДИИ (кипение = вода с пузырями; пар = жидкости
@@ -6051,10 +6057,10 @@ function drawMgScene(scene, st, view, w, h) {
                "большой палец = F", "#5268a0", P(2.6, 2.95)[0],
                P(2.6, 2.95)[1], 0, -1, 10.5);
     const dur = scene.frames[scene.frames.length - 1][0];
-    const ph3 = dur / 3, ph6 = 2 * ph3;
-    cap(t < ph3 ? "фаза 1: свип тока — F растёт ЛИНЕЙНО (F ∝ I)" :
-        t < ph6 ? `фаза 2: α: 90°→0 — F спадает как sin α (провод к полю)` :
-        "фаза 3: свип поля — снова линейно (F ∝ B)");
+    const phA = Math.round(hud.phase || 0);      // подсцена слева
+    cap(phA === 0 ? "свип тока — F растёт ЛИНЕЙНО (F ∝ I)"
+        : phA === 1 ? "свип угла α: 90°→0 — F спадает как sin α (провод к полю)"
+        : "свип поля — снова линейно (F ∝ B)");
     return;
   }
 
@@ -6456,7 +6462,9 @@ function drawMgScene(scene, st, view, w, h) {
                P(2.6, 0.72)[0], P(2.6, 0.72)[1], 0, -1, 12);
     placeLabel(`Φ_max = NBS = ${PhM.toFixed(2)} Вб · ε_max = NBSω`,
                "#8b96b3", P(2.6, 2.92)[0], P(2.6, 2.92)[1], 0, -1, 11);
-    cap("генератор: нули ε — в экстремумах Φ (сдвиг π/2); фаза 2: ω ↑ → ε_max ∝ ω");
+    cap(Math.round(hud.phase || 0) === 1
+        ? "быстро: ω ↑ → ε_max ∝ ω; нули ε — в экстремумах Φ (сдвиг π/2)"
+        : "медленно: нули ε — в экстремумах Φ (сдвиг π/2); быстрее — подсцена «быстро»");
     return;
   }
 
@@ -6755,12 +6763,11 @@ function drawMgScene(scene, st, view, w, h) {
     ctx.stroke();
     placeLabel("S", "#5aa8e8", mS[0] - 12 * dp, myc === 0 ? 0 : P(mx - mw / 2, myc)[1], 0, -1, 13);
     placeLabel("N", "#ff7b72", mN[0] + 12 * dp, P(mx + mw / 2, myc)[1], 0, -1, 13);
-    // движение магнита: стрелка
-    const dur = scene.frames[scene.frames.length - 1][0];
-    const tph = dur / 3;
+    // движение магнита: стрелка по выбранной подсцене
+    const phL = Math.round(hud.phase || 0);       // подсцена слева
     let dir = 0;
-    if (t < tph - 0.15) dir = 1;
-    else if (t >= 2 * tph + 0.15) dir = -1;
+    if (phL === 0) dir = 1;
+    else if (phL === 2) dir = -1;
     if (dir !== 0) {
       arrow(mx - dir * (mw / 2 + 0.45), myc + 0.42,
             mx + dir * (mw / 2 + 0.1), myc + 0.42, "#7ce38b", 2.6);
@@ -6894,6 +6901,952 @@ function drawMgPanel(scene, w, h) {
       { arr: ch(2), color: "#5aa8e8", lbl: "W" },
     ];
     units = "I А; ε_si В; W Дж";
+  } else return;
+  tdSeriesPlot(scene, series, units, w, h);
+}
+
+// --------------------------------------------------------------------
+// ============ КОЛЕБАНИЯ: сцены (раздел osc) ============
+// Все сцены — модельные: физика в каналах кадра (scene.frameVals),
+// здесь — рисунки по мировым координатам (рамка x 0.3..4.9,
+// y 0.3..3.1): маятники, пружины, волны, контуры, векторы полей.
+function drawOscScene(scene, st, view, w, h) {
+  const hud = (scene.hydro && scene.hydro.hud) || scene.hud || {};
+  const P = (x, y) => project([x, y], view, w, h);
+  const t = st.t;
+  const idx = Math.min(scene.frames.length - 1, Math.round(state.frame));
+  const fv = (scene.frameVals && scene.frameVals[idx]) || [];
+  const val = i => +fv[i] || 0;
+  const dp = devicePixelRatio;
+
+  // ---- примитивы (как в drawMgScene) ----
+  const wireCol = "#5268a0";
+  const wire = (x0, y0, x1, y1) => {
+    const a = P(x0, y0), b = P(x1, y1);
+    ctx.strokeStyle = wireCol;
+    ctx.lineWidth = 1.8 * dp;
+    ctx.beginPath();
+    ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]);
+    ctx.stroke();
+  };
+  const arrow = (x0, y0, x1, y1, col, lw) => {
+    const a = P(x0, y0), b = P(x1, y1);
+    const L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (L < 8 * dp) return;
+    const ang = Math.atan2(b[1] - a[1], b[0] - a[0]);
+    ctx.strokeStyle = col;
+    ctx.fillStyle = col;
+    ctx.lineWidth = lw || 2.6 * dp;
+    ctx.beginPath();
+    ctx.moveTo(a[0], a[1]);
+    ctx.lineTo(b[0] - 9 * dp * Math.cos(ang),
+               b[1] - 9 * dp * Math.sin(ang));
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(b[0], b[1]);
+    ctx.lineTo(b[0] - 11 * dp * Math.cos(ang - 0.44),
+               b[1] - 11 * dp * Math.sin(ang - 0.44));
+    ctx.lineTo(b[0] - 11 * dp * Math.cos(ang + 0.44),
+               b[1] - 11 * dp * Math.sin(ang + 0.44));
+    ctx.closePath();
+    ctx.fill();
+  };
+  const flowDots = (path, rate, speedScale, nEl) => {
+    if (!rate) return;
+    const pts = path.map(q => P(q[0], q[1]));
+    let L = 0;
+    for (let q = 1; q < pts.length; q++)
+      L += Math.hypot(pts[q][0] - pts[q - 1][0], pts[q][1] - pts[q - 1][1]);
+    if (L < 10) return;
+    const count = nEl || Math.max(6, Math.round(L / 44));
+    for (let q = 0; q < count; q++) {
+      const f = ((q / count + t * rate * speedScale) % 1 + 1) % 1;
+      const d = f * L;
+      let acc = 0, k = 1;
+      for (; k < pts.length; k++) {
+        const seg = Math.hypot(pts[k][0] - pts[k - 1][0],
+                               pts[k][1] - pts[k - 1][1]);
+        if (acc + seg >= d) break;
+        acc += seg;
+      }
+      const seg = Math.hypot(pts[k][0] - pts[k - 1][0],
+                             pts[k][1] - pts[k - 1][1]) || 1;
+      const u = (d - acc) / seg;
+      ctx.fillStyle = "rgba(232,241,255,0.92)";
+      ctx.beginPath();
+      ctx.arc(pts[k - 1][0] + (pts[k][0] - pts[k - 1][0]) * u,
+              pts[k - 1][1] + (pts[k][1] - pts[k - 1][1]) * u,
+              2.2 * dp, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  };
+  // размерная линия со засечками + подпись по центру
+  const dimH = (x0, x1, y, txt, col) => {
+    const a = P(x0, y), b = P(x1, y);
+    ctx.strokeStyle = col || "#8b96b3";
+    ctx.lineWidth = 1.3 * dp;
+    ctx.beginPath();
+    ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]);
+    for (const p of [a, b]) {
+      ctx.moveTo(p[0], p[1] - 5 * dp);
+      ctx.lineTo(p[0], p[1] + 5 * dp);
+    }
+    ctx.stroke();
+    placeLabel(txt, col || "#8b96b3", (a[0] + b[0]) / 2,
+               a[1] - 10 * dp, 0, -1, 11);
+  };
+  // штрихованная опора: горизонтальная линия со штрихами вверх
+  const hatched = (x0, x1, y) => {
+    const a = P(x0, y), b = P(x1, y);
+    ctx.strokeStyle = "#5268a0";
+    ctx.lineWidth = 2.2 * dp;
+    ctx.beginPath();
+    ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]);
+    const n = 10;
+    for (let q = 0; q <= n; q++) {
+      const x = a[0] + (b[0] - a[0]) * q / n;
+      ctx.moveTo(x, a[1]);
+      ctx.lineTo(x - 7 * dp, a[1] - 9 * dp);
+    }
+    ctx.stroke();
+  };
+  const cap = txt => placeLabel(txt, "#8b96b3",
+    P(2.6, 3.06)[0], P(2.6, 3.06)[1], 0, -1, 11.5);
+
+  // ============ Гармонические: x = A·cos(ωt+φ₀) — вертикально ============
+  if (scene.id === "osc_harm") {
+    const A = hud.A || 0.2, T = hud.T || 2;
+    const x = val(0), v = val(1), a = val(2);
+    const vmax = hud.vmax || 0.6, amax = hud.amax || 2;
+    const xc = 2.6, yc = 1.62, ky = 0.62 / A;  // мир: ±A → ±0.62
+    // потолок (осциллятор повёрнут на 90° вправо: пружина висит)
+    hatched(2.0, 3.2, 2.9);
+    // горизонтальные пунктиры −A (верх) и +A (низ)
+    for (const [yy, txt] of [[yc + 0.62, "−A"], [yc - 0.62, "+A"]]) {
+      ctx.strokeStyle = "rgba(139,150,179,0.4)";
+      ctx.lineWidth = 1.2 * dp;
+      ctx.setLineDash([4 * dp, 4 * dp]);
+      const p0 = P(1.15, yy), p1 = P(4.05, yy);
+      ctx.beginPath(); ctx.moveTo(p0[0], p0[1]);
+      ctx.lineTo(p1[0], p1[1]); ctx.stroke();
+      ctx.setLineDash([]);
+      placeLabel(txt, "#8b96b3", p1[0] + 8 * dp, p1[1], 0, -1, 11);
+    }
+    // вертикальный пунктир равновесия
+    {
+      ctx.strokeStyle = "rgba(139,150,179,0.25)";
+      ctx.lineWidth = 1.2 * dp;
+      ctx.setLineDash([2 * dp, 5 * dp]);
+      const e0 = P(xc, yc + 0.72), e1 = P(xc, yc - 0.72);
+      ctx.beginPath(); ctx.moveTo(e0[0], e0[1]);
+      ctx.lineTo(e1[0], e1[1]); ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    // пружина вертикальным зигзагом: потолок → груз
+    const yb = yc - x * ky;      // x > 0 → груз НИЖЕ равновесия
+    {
+      const top = P(2.6, 2.9);
+      const bot = P(2.6, yb + 0.16);
+      ctx.strokeStyle = "#d98c4a";
+      ctx.lineWidth = 2 * dp;
+      ctx.beginPath();
+      ctx.moveTo(top[0], top[1]);
+      const n = 11;
+      for (let q = 0; q < n; q++) {
+        const u = (q + 1) / n;
+        ctx.lineTo(top[0] + (q % 2 ? 8 : -8) * dp,
+                   top[1] + (bot[1] - top[1]) * u);
+      }
+      ctx.stroke();
+    }
+    // груз
+    {
+      const g0 = P(2.45, yb - 0.14), g1 = P(2.75, yb + 0.14);
+      ctx.fillStyle = "#d98c4a";
+      ctx.fillRect(g0[0], g0[1], g1[0] - g0[0], g1[1] - g0[1]);
+      ctx.strokeStyle = "#1a2233";
+      ctx.lineWidth = 1.6 * dp;
+      ctx.strokeRect(g0[0], g0[1], g1[0] - g0[0], g1[1] - g0[1]);
+    }
+    // векторы: v (справа, зелёный) и a (слева, красный); +x = ВНИЗ
+    const Lv = 0.2 + 0.55 * Math.abs(v) / vmax;
+    const La = 0.2 + 0.55 * Math.abs(a) / amax;
+    if (Math.abs(v) > 0.01 * vmax)
+      arrow(3.12, yb, 3.12, yb - Math.sign(v) * Lv, "#7ce38b", 2.8);
+    if (Math.abs(a) > 0.01 * amax)
+      arrow(2.08, yb, 2.08, yb - Math.sign(a) * La, "#ff7b72", 2.8);
+    placeLabel(`x = ${x.toFixed(3)} м`, "#e8f1ff",
+               P(3.42, yb + 0.06)[0], P(3.42, yb + 0.06)[1], 0, -1, 12);
+    placeLabel(`v = ${v.toFixed(2)} м/с (max ${vmax.toFixed(2)} при x = 0)`,
+               "#7ce38b", P(3.05, 0.62)[0], P(3.05, 0.62)[1], 0, -1, 11.5);
+    placeLabel(`a = ${a.toFixed(2)} м/с² — всегда ПРОТИВ x`,
+               "#ff7b72", P(3.05, 0.36)[0], P(3.05, 0.36)[1], 0, -1, 11.5);
+    placeLabel(`T = ${T.toFixed(1)} с · ω = 2π/T = ${(2 * Math.PI / T).toFixed(2)} рад/с · φ₀ = ${(hud.phi0 || 0).toFixed(0)}°`,
+               "#8b96b3", P(2.6, 2.6)[0], P(2.6, 2.6)[1], 0, -1, 11);
+    cap("за период путь 4A = " + (4 * A).toFixed(2) + " м, за четверть — A; v сдвинута на π/2, a — противофазна x (панель)");
+    return;
+  }
+
+
+  // ============ Математический маятник ============
+  if (scene.id === "osc_pendulum") {
+    const al = val(0) * Math.PI / 180, v = val(1);
+    const ph = Math.round(hud.phase || 0) + 1;   // подсцена слева
+    const l1 = hud.l || 1;                        // эффективная длина
+    const lVis = ph === 1 ? 0.55 * l1
+                           : Math.min(2.2, 4 * 0.55 * l1);
+    const px = 2.6, py = 2.78;
+    const bx = px + Math.sin(al) * lVis, by = py - Math.cos(al) * lVis;
+    hatched(px - 0.5, px + 0.5, py);
+    // дуга траектории (пунктир)
+    const a0 = (hud.alpha0 || 8) * Math.PI / 180;
+    ctx.strokeStyle = "rgba(139,150,179,0.35)";
+    ctx.lineWidth = 1.2 * dp;
+    ctx.setLineDash([3 * dp, 5 * dp]);
+    {
+      const c0 = P(px, py);
+      const rr = Math.abs(P(1, 0)[0] - P(0, 0)[0]) * lVis;
+      ctx.beginPath();
+      ctx.arc(c0[0], c0[1], rr, Math.PI / 2 - a0, Math.PI / 2 + a0);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    // вертикаль равновесия
+    {
+      const eq0 = P(px, py), eq1 = P(px, py - lVis);
+      ctx.strokeStyle = "rgba(139,150,179,0.25)";
+      ctx.lineWidth = 1.2 * dp;
+      ctx.beginPath();
+      ctx.moveTo(eq0[0], eq0[1]);
+      ctx.lineTo(eq1[0], eq1[1]);
+      ctx.stroke();
+    }
+    // нить + шарик
+    const p0 = P(px, py), p1 = P(bx, by);
+    ctx.strokeStyle = "#8fa3d9";
+    ctx.lineWidth = 1.8 * dp;
+    ctx.beginPath(); ctx.moveTo(p0[0], p0[1]);
+    ctx.lineTo(p1[0], p1[1]); ctx.stroke();
+    ctx.fillStyle = "#e8f1ff";
+    ctx.beginPath();
+    ctx.arc(p1[0], p1[1], 9 * dp, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = "#1a2233";
+    ctx.lineWidth = 1.6 * dp;
+    ctx.stroke();
+    // скорость: тангенциальная стрелка
+    const vmax = Math.sqrt((hud.g || 9.81) / l1) * l1 *
+                 (hud.alpha0 || 8) * Math.PI / 180;
+    if (Math.abs(v) > 0.005) {
+      const tx = Math.cos(al), ty = Math.sin(al);
+      const Lv = 0.22 + 0.6 * Math.abs(v) / vmax;
+      arrow(bx, by, bx + Math.sign(v) * tx * Lv,
+            by + Math.sign(v) * ty * Lv, "#7ce38b", 2.6);
+      placeLabel(`v = ${v.toFixed(2)} м/с`, "#7ce38b",
+                 P(bx + 0.55, by + 0.1)[0], P(bx + 0.55, by + 0.1)[1],
+                 0, -1, 11.5);
+    }
+    // mg у шарика
+    arrow(bx, by - 0.18, bx, by - 0.52, "#8b96b3", 1.8);
+    placeLabel("mg", "#8b96b3", P(bx + 0.14, by - 0.42)[0],
+               P(bx + 0.14, by - 0.42)[1], 0, -1, 10.5);
+    placeLabel(`α = ${(val(0)).toFixed(1)}°`, "#e8f1ff",
+               P(px + 0.72, py - 0.66)[0], P(px + 0.72, py - 0.66)[1],
+               0, -1, 11.5);
+    const T1 = 2 * Math.PI * Math.sqrt(l1 / (hud.g || 9.81));
+    const lbls = {
+      1: `Земля: l = ${l1.toFixed(1)} м, g = ${(hud.g || 9.81).toFixed(2)} → T = 2π√(l/g) = ${T1.toFixed(2)} с`,
+      2: `нить ×4: l = ${l1.toFixed(1)} м → T = ${T1.toFixed(2)} с — в √4 = 2 раза больше`,
+      3: `Луна (g/6): T = ${T1.toFixed(2)} с — в √6 ≈ 2.45 раз больше`,
+    };
+    placeLabel(lbls[ph], "#ffd166", P(2.6, 2.96)[0], P(2.6, 2.96)[1],
+               0, -1, 11.5);
+    cap("изохронность: амплитуда α₀ = " + (hud.alpha0 || 8).toFixed(0) + "° в период НЕ входит — только l и g");
+    return;
+  }
+
+
+  // ============ Пружинный маятник (вертикальный) ============
+  if (scene.id === "osc_spring") {
+    const x = val(0), v = val(1), Ek = val(2), Ep = val(3);
+    const A = hud.A || 0.12, x0 = hud.x0 || 0.39;
+    const yc = 1.78, kx = 0.34 / A;              // ±A → ±0.34 мира
+    const yEq = yc - x0 * 1.1;                    // новое равновесие
+    hatched(2.0, 3.2, 2.9);
+    const top = P(2.6, 2.9);
+    const yb = yEq + x * kx;                      // y груза (x>0 — вниз)
+    const bot = P(2.6, yb + 0.16);
+    ctx.strokeStyle = "#d98c4a";
+    ctx.lineWidth = 2 * dp;
+    ctx.beginPath();
+    ctx.moveTo(top[0], top[1]);
+    const n = 11;
+    for (let q = 0; q < n; q++) {
+      const u = (q + 1) / n;
+      ctx.lineTo(top[0] + (q % 2 ? 8 : -8) * dp,
+                 top[1] + (bot[1] - top[1]) * u);
+    }
+    ctx.stroke();
+    // пунктиры: нерастянутая пружина и новое равновесие x₀
+    for (const [yy, txt, col] of [
+        [yc, "нерастянута", "#8b96b3"],
+        [yEq, "x₀ = mg/k = " + x0.toFixed(2) + " м — НОВОЕ равновесие",
+         "#ffd166"]]) {
+      const p0 = P(1.15, yy), p1 = P(4.05, yy);
+      ctx.strokeStyle = yy === yc ? "rgba(139,150,179,0.45)" : "#ffd16699";
+      ctx.lineWidth = 1.2 * dp;
+      ctx.setLineDash([4 * dp, 4 * dp]);
+      ctx.beginPath(); ctx.moveTo(p0[0], p0[1]);
+      ctx.lineTo(p1[0], p1[1]); ctx.stroke();
+      ctx.setLineDash([]);
+      placeLabel(txt, col, p0[0] + 8 * dp, p0[1] - 4 * dp, 0, -1, 10.5);
+    }
+    // груз
+    {
+      const g0 = P(2.6 - 0.15, yb - 0.15), g1 = P(2.6 + 0.15, yb + 0.15);
+      ctx.fillStyle = "#d98c4a";
+      ctx.fillRect(g0[0], g0[1], g1[0] - g0[0], g1[1] - g0[1]);
+      ctx.strokeStyle = "#1a2233";
+      ctx.lineWidth = 1.6 * dp;
+      ctx.strokeRect(g0[0], g0[1], g1[0] - g0[0], g1[1] - g0[1]);
+    }
+    // вектор скорости
+    const vmax = Math.sqrt(hud.k / hud.m) * A;
+    if (Math.abs(v) > 0.005) {
+      arrow(2.98, yb, 2.98,
+            yb - Math.sign(v) * (0.2 + 0.55 * Math.abs(v) / vmax),
+            "#7ce38b", 2.6);
+      placeLabel(`v = ${v.toFixed(2)} м/с`, "#7ce38b",
+                 P(3.3, yb - 0.05)[0], P(3.3, yb - 0.05)[1], 0, -1, 11);
+    }
+    // энергии: полоски-батареи слева
+    const E = hud.E || 0.072;
+    {
+      const bx = 0.62, bw = 0.3;
+      for (const [lbl, frac, col, yy] of [
+          ["E_п", Ep / E, "#5aa8e8", 2.5],
+          ["E_к", Ek / E, "#7ce38b", 1.7]]) {
+        const q0 = P(bx, yy), q1 = P(bx + bw, yy - 0.9);
+        ctx.strokeStyle = "#5268a0";
+        ctx.lineWidth = 1.4 * dp;
+        ctx.strokeRect(q0[0], q1[1], q1[0] - q0[0], q0[1] - q1[1]);
+        const f = Math.max(0, Math.min(1, frac));
+        ctx.fillStyle = col + "55";
+        ctx.fillRect(q0[0] + 1, q1[1] + (q0[1] - q1[1]) * (1 - f) + 1,
+                     q1[0] - q0[0] - 2, (q0[1] - q1[1]) * f - 2);
+        placeLabel(lbl, col, (q0[0] + q1[0]) / 2, q0[1] + 10 * dp,
+                   0, -1, 11);
+      }
+    }
+    placeLabel(`E = kA²/2 = ${E.toFixed(3)} Дж = const`, "#e8f1ff",
+               P(1.25, 0.6)[0], P(1.25, 0.6)[1], 0, -1, 11.5);
+    placeLabel(`T = 2π√(m/k) = ${(hud.T || 1.26).toFixed(2)} с — от g НЕ зависит`,
+               "#ffd166", P(3.6, 0.6)[0], P(3.6, 0.6)[1], 0, -1, 11);
+    cap("тяжёлый груз — медленнее (T ~ √m), жёсткая пружина — быстрее (T ~ 1/√k); энергии дважды за период меняются местами (панель)");
+    return;
+  }
+
+  // ============ Механическая волна ============
+  if (scene.id === "osc_wave") {
+    const ph = Math.round(hud.phase || 0) + 1;   // подсцена слева
+    const u = ph === 1 ? 3 : (hud.u2 || 1.5);
+    const nu = hud.nu || 2, A = hud.A || 0.12;
+    const y1 = val(0), y2 = val(1), lam = val(2);
+    const yc = 1.62, kA = 0.5 / A;
+    const kScale = 1.35 / (hud.lam1 || 1.5);     // мир/метр — ОДИН всегда
+    // линия равновесия
+    {
+      const e0 = P(0.55, yc), e1 = P(4.85, yc);
+      ctx.strokeStyle = "rgba(139,150,179,0.35)";
+      ctx.lineWidth = 1.2 * dp;
+      ctx.beginPath(); ctx.moveTo(e0[0], e0[1]);
+      ctx.lineTo(e1[0], e1[1]); ctx.stroke();
+    }
+    // волна y(x,t) = A·cos(ωt − kx); λ мира — по выбранной среде
+    const lamW = 1.35 * (u / 3);
+    const om = 2 * Math.PI * nu;
+    ctx.strokeStyle = "#5aa8e8";
+    ctx.lineWidth = 2.4 * dp;
+    ctx.beginPath();
+    for (let q = 0; q <= 140; q++) {
+      const xx = 0.55 + (4.85 - 0.55) * q / 140;
+      const yy = yc + A * Math.cos(
+        om * t - 2 * Math.PI * (xx - 0.55) / lamW) * kA;
+      const p = P(xx, yy);
+      q ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]);
+    }
+    ctx.stroke();
+    // маркер λ: НЕПОДВИЖНАЯ размерная линия (волна бежит ПОД ней,
+    // длина λ в среде постоянна — маркер не прыгает)
+    dimH(0.9, 0.9 + lamW, 0.78, `λ = ${lam.toFixed(2)} м`, "#ffd166");
+    // зонды: на расстоянии l (метры, фиксированы) — НЕ двигаются
+    const lP = hud.lProbe || 1.2;
+    const z1 = 1.35, z2 = 1.35 + lP * kScale;
+    for (const [zx, col, lbl] of [
+        [z1, "#7ce38b", "зонд 1"], [z2, "#ffd166", "зонд 2"]]) {
+      const yyv = zx === z1 ? y1 : y2;
+      const zp = P(zx, yc + yyv * kA);
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      ctx.arc(zp[0], zp[1], 5 * dp, 0, Math.PI * 2);
+      ctx.fill();
+      const p0 = P(zx, 0.5), p1 = P(zx, yc - 0.55);
+      ctx.strokeStyle = col + "66";
+      ctx.lineWidth = 1.2 * dp;
+      ctx.setLineDash([3 * dp, 4 * dp]);
+      ctx.beginPath(); ctx.moveTo(p0[0], p0[1]);
+      ctx.lineTo(p1[0], p1[1]); ctx.stroke();
+      ctx.setLineDash([]);
+      placeLabel(lbl, col, zp[0], p0[1] - 4 * dp, 0, -1, 10.5);
+    }
+    dimH(z1, z2, 2.62, `l = ${lP.toFixed(2)} м`, "#8b96b3");
+    const dphi = 2 * Math.PI * lP / lam * 180 / Math.PI;
+    placeLabel(`Δφ = 2πl/λ = ${dphi.toFixed(0)}°`, "#e8f1ff",
+               P(2.6, 2.84)[0], P(2.6, 2.84)[1], 0, -1, 12);
+    placeLabel(ph === 1
+               ? `среда 1: u = 3 м/с, λ = u/ν = ${lam.toFixed(2)} м`
+               : `среда 2: u = ${u.toFixed(1)} м/с — λ сжалась, ν = ${nu.toFixed(0)} Гц — ТА ЖЕ`,
+               "#5aa8e8", P(2.6, 0.55)[0], P(2.6, 0.55)[1], 0, -1, 11.5);
+    cap(ph === 1
+        ? "бегущая волна: зонды колеблются со сдвигом Δφ = 2πl/λ (панель)"
+        : "в другой среде u и λ другие; ν и T задаёт источник — они неизменны");
+    return;
+  }
+
+
+  // ============ Колебательный контур ============
+  if (scene.id === "osc_lc") {
+    const q = val(0), I = val(1);                // Кл, А
+    const q0 = hud.q0 || 1, I0 = hud.I0 || 2;
+    const topY = 2.3, coilY = 0.85;
+    const xL = 1.35, xR = 3.9, xC = 2.6;
+    const gap = 0.16, ph = 0.3;    // пластины: вертикальные, высота ph
+    // верхняя ветвь: конденсатор В РАЗРЫВЕ (последовательно!)
+    wire(xL, topY, xC - gap / 2, topY);
+    for (const s of [-1, 1]) {
+      const a = P(xC + s * gap / 2, topY - ph / 2),
+            b = P(xC + s * gap / 2, topY + ph / 2);
+      ctx.strokeStyle = "#d98c4a";
+      ctx.lineWidth = 3.4 * dp;
+      ctx.beginPath(); ctx.moveTo(a[0], a[1]);
+      ctx.lineTo(b[0], b[1]); ctx.stroke();
+    }
+    wire(xC + gap / 2, topY, xR, topY);
+    // левая и правая ветви вниз к катушке
+    wire(xL, topY, xL, coilY);
+    wire(xR, topY, xR, coilY);
+    // катушка в нижней ветви: 5 дуг (последовательно, стык в стык)
+    wire(xL, coilY, 1.75, coilY);
+    for (let q2 = 0; q2 < 5; q2++) {
+      const c = P(1.75 + 0.175 + q2 * 0.35, coilY);
+      const r = 0.175 * Math.abs(P(1, 0)[0] - P(0, 0)[0]);
+      ctx.strokeStyle = "#d98c4a";
+      ctx.lineWidth = 3 * dp;
+      ctx.beginPath();
+      ctx.arc(c[0], c[1], r, Math.PI, 0);
+      ctx.stroke();
+    }
+    wire(3.5, coilY, xR, coilY);
+    // поле E между пластинами: горизонтальные стрелки ∝ |q|
+    const nAr = 3;
+    for (let q2 = 0; q2 < nAr; q2++) {
+      const yy = topY - ph / 2 + ph * (q2 + 0.5) / nAr;
+      const Lq = 0.03 + 0.08 * Math.abs(q) / q0;
+      const dir = q > 0 ? 1 : -1;   // q > 0 (левая +) → поле вправо
+      arrow(xC - dir * 0.01, yy, xC + dir * (0.01 + Lq), yy,
+            "rgba(90,168,232,0.75)", 1.6);
+    }
+    // заряды пластин
+    placeLabel(q > 0 ? "+" : "−", "#ff7b72",
+               P(xC - gap / 2 - 0.14, topY + 0.06)[0],
+               P(xC - gap / 2 - 0.14, topY + 0.06)[1], 0, -1, 13);
+    placeLabel(q > 0 ? "−" : "+", "#5aa8e8",
+               P(xC + gap / 2 + 0.14, topY + 0.06)[0],
+               P(xC + gap / 2 + 0.14, topY + 0.06)[1], 0, -1, 13);
+    // поле катушки: ⊙/⊗ по знаку I (под серединой)
+    const imField = Math.abs(I) / I0;
+    if (imField > 0.06) {
+      const cross = I < 0;   // I > 0: поле к нам ⊙
+      for (const zx of [2.25, 2.95]) {
+        const c = P(zx, 0.52);
+        const r = (2.5 + 3.5 * imField) * dp;
+        ctx.strokeStyle = `rgba(90,168,232,${0.35 + 0.5 * imField})`;
+        ctx.lineWidth = 1.5 * dp;
+        ctx.beginPath(); ctx.arc(c[0], c[1], r, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.beginPath();
+        if (cross) {
+          ctx.moveTo(c[0] - r * 0.6, c[1] - r * 0.6);
+          ctx.lineTo(c[0] + r * 0.6, c[1] + r * 0.6);
+          ctx.moveTo(c[0] + r * 0.6, c[1] - r * 0.6);
+          ctx.lineTo(c[0] - r * 0.6, c[1] + r * 0.6);
+        } else {
+          ctx.arc(c[0], c[1], r * 0.3, 0, Math.PI * 2);
+        }
+        ctx.stroke();
+      }
+    }
+    // ток: бегущие точки по КОНТУРУ (через конденсатор — ток
+    // перезарядки; скорость ∝ |I|, реверс сам по знаку)
+    flowDots([[xL, topY], [xC - gap / 2, topY], [xC + gap / 2, topY],
+              [xR, topY], [xR, coilY], [3.5, coilY], [1.75, coilY],
+              [xL, coilY], [xL, topY]],
+             Math.sign(I) * Math.min(1, Math.abs(I) / I0) * 0.5,
+             1, 14);
+    // показания
+    placeLabel(`U = q/C = ${val(2).toFixed(2)} В`, "#e8f1ff",
+               P(1.35, 2.62)[0], P(1.35, 2.62)[1], 0, -1, 11.5);
+    placeLabel(`q = ${q.toFixed(2)} Кл`, "#ff7b72",
+               P(3.75, 2.62)[0], P(3.75, 2.62)[1], 0, -1, 12);
+    placeLabel(`I = ${I.toFixed(2)} А`, "#7ce38b",
+               P(2.6, 0.55)[0], P(2.6, 0.55)[1], 0, -1, 12);
+    placeLabel(`T = 2π√(LC) = ${(hud.T || 3.14).toFixed(2)} с · W = ${(hud.W || 2).toFixed(2)} Дж = const`,
+               "#8b96b3", P(2.6, 2.95)[0], P(2.6, 2.95)[1], 0, -1, 11);
+    cap("q и I сдвинуты на π/2: нули тока — в экстремумах q; энергия дважды за период перетекает C ↔ L (панель)");
+    return;
+  }
+
+
+  // ============ Переменный ток: I_д = I₀/√2 ============
+  if (scene.id === "osc_ac") {
+    const u = val(0), i = val(1), p = val(2);
+    const U0 = hud.U0 || 10, I0 = hud.I0 || 1;
+    // контур: генератор ~ (слева) → резистор (справа)
+    wire(1.5, 2.2, 3.7, 2.2);
+    wire(3.7, 2.2, 3.7, 1.9);
+    // резистор: зигзаг
+    {
+      const a = P(3.7, 1.9), b = P(3.7, 1.15);
+      ctx.strokeStyle = "#d98c4a";
+      ctx.lineWidth = 2.6 * dp;
+      ctx.beginPath();
+      ctx.moveTo(a[0], a[1]);
+      const n = 6;
+      for (let q = 0; q < n; q++) {
+        const uF = (q + 1) / n;
+        ctx.lineTo(a[0] + (q % 2 ? 10 : -10) * dp,
+                   a[1] + (b[1] - a[1]) * uF);
+      }
+      ctx.stroke();
+      placeLabel("R = " + (hud.R || 10) + " Ом", "#d98c4a",
+                 P(4.25, 1.5)[0], P(4.25, 1.5)[1], 0, -1, 11.5);
+    }
+    wire(3.7, 1.15, 3.7, 0.85);
+    wire(3.7, 0.85, 1.5, 0.85);
+    // генератор: круг с ~ — провода доходят ДО него (без зазоров)
+    {
+      const c = P(1.5, 1.75);
+      ctx.strokeStyle = "#5268a0";
+      ctx.lineWidth = 2 * dp;
+      ctx.beginPath(); ctx.arc(c[0], c[1], 16 * dp, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = "#ffd166";
+      ctx.lineWidth = 1.8 * dp;
+      ctx.beginPath();
+      ctx.moveTo(c[0] - 8 * dp, c[1]);
+      ctx.quadraticCurveTo(c[0] - 4 * dp, c[1] - 8 * dp, c[0], c[1]);
+      ctx.quadraticCurveTo(c[0] + 4 * dp, c[1] + 8 * dp, c[0] + 8 * dp, c[1]);
+      ctx.stroke();
+      wire(1.5, 2.2, 1.5, 1.86);
+      wire(1.5, 1.64, 1.5, 0.85);
+    }
+    // ток: точки по контуру, скорость ∝ |i| (реверс сам)
+    flowDots([[1.5, 2.2], [3.7, 2.2], [3.7, 0.85], [1.5, 0.85],
+              [1.5, 2.2]],
+             Math.sign(i) * Math.min(1, Math.abs(i) / I0) * 0.5,
+             1, 12);
+    // стрелочный амперметр ДЕЙСТВУЮЩЕГО значения
+    {
+      const cx = 2.6, cy = 1.55, r = 0.55;
+      const c = P(cx, cy);
+      const rr = Math.abs(P(1, 0)[0] - P(0, 0)[0]) * r;
+      ctx.fillStyle = "#101a2e";
+      ctx.beginPath();
+      ctx.arc(c[0], c[1], rr, Math.PI, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = "#5268a0";
+      ctx.lineWidth = 1.6 * dp;
+      ctx.stroke();
+      for (let q = 0; q <= 4; q++) {
+        const aA = Math.PI + Math.PI * q / 4;
+        const t0 = [c[0] + Math.cos(aA) * (rr - 4 * dp),
+                   c[1] + Math.sin(aA) * (rr - 4 * dp)];
+        const t1 = [c[0] + Math.cos(aA) * (rr - 10 * dp),
+                   c[1] + Math.sin(aA) * (rr - 10 * dp)];
+        ctx.strokeStyle = "#8fa3d9";
+        ctx.lineWidth = 1.3 * dp;
+        ctx.beginPath(); ctx.moveTo(t0[0], t0[1]);
+        ctx.lineTo(t1[0], t1[1]); ctx.stroke();
+      }
+      const frac = Math.min(1, (hud.Id || 0.71) / I0);
+      const aA = Math.PI + Math.PI * frac * 0.99;
+      ctx.strokeStyle = "#ff7b72";
+      ctx.lineWidth = 2.2 * dp;
+      ctx.beginPath();
+      ctx.moveTo(c[0], c[1]);
+      ctx.lineTo(c[0] + Math.cos(aA) * (rr - 12 * dp),
+                 c[1] + Math.sin(aA) * (rr - 12 * dp));
+      ctx.stroke();
+      placeLabel("A", "#e8f1ff", c[0], c[1] - 6 * dp, 0, -1, 12);
+      placeLabel(`I_д = ${(hud.Id || 0.71).toFixed(2)} А`, "#7ce38b",
+                 P(cx, cy - r - 0.08)[0], P(cx, cy - r - 0.08)[1],
+                 0, -1, 11.5);
+      // метка пика I₀ на шкале (пунктирная дуга)
+      const aP = Math.PI + Math.PI * 0.99;
+      ctx.strokeStyle = "rgba(255,157,46,0.8)";
+      ctx.lineWidth = 1.6 * dp;
+      ctx.setLineDash([3 * dp, 3 * dp]);
+      ctx.beginPath();
+      ctx.arc(c[0], c[1], rr - 8 * dp, aP - 0.09, aP + 0.09);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      placeLabel(`I₀ = ${I0.toFixed(1)} А (пик)`, "#ff9d2e",
+                 P(cx + 0.95, cy - 0.42)[0], P(cx + 0.95, cy - 0.42)[1],
+                 0, -1, 10.5);
+    }
+    placeLabel(`u = ${u.toFixed(1)} В · i = ${i.toFixed(2)} А · p = u·i = ${p.toFixed(1)} Вт`,
+               "#e8f1ff", P(2.6, 0.55)[0], P(2.6, 0.55)[1], 0, -1, 11.5);
+    placeLabel(`U_д = U₀/√2 = ${(hud.Ud || 7.1).toFixed(1)} В · P = U_дI_д = ${(hud.P || 5).toFixed(2)} Вт = U₀I₀/2`,
+               "#ffd166", P(2.6, 2.62)[0], P(2.6, 2.62)[1], 0, -1, 11);
+    cap("p(t) = u·i ≥ 0 пульсирует с двойной частотой; амперметр показывает ДЕЙСТВУЮЩЕЕ I_д = I₀/√2 (панель: p и его среднее)");
+    return;
+  }
+
+
+  // ============ Конденсатор и катушка в цепи ~тока ============
+  if (scene.id === "osc_xc") {
+    const u = val(0), i = val(1);
+    const ph = Math.round(hud.phase || 0);        // подсцена слева
+    const U0 = hud.U0 || 6;
+    // контур
+    wire(1.5, 2.25, 3.7, 2.25);
+    wire(3.7, 2.25, 3.7, 1.95);
+    wire(3.7, 1.15, 3.7, 0.8);
+    wire(3.7, 0.8, 1.5, 0.8);
+    // генератор: круг с ~ — провода доходят ДО него
+    {
+      const c = P(1.5, 1.55);
+      ctx.strokeStyle = "#5268a0";
+      ctx.lineWidth = 2 * dp;
+      ctx.beginPath(); ctx.arc(c[0], c[1], 16 * dp, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = "#ffd166";
+      ctx.lineWidth = 1.8 * dp;
+      ctx.beginPath();
+      ctx.moveTo(c[0] - 8 * dp, c[1]);
+      ctx.quadraticCurveTo(c[0] - 4 * dp, c[1] - 8 * dp, c[0], c[1]);
+      ctx.quadraticCurveTo(c[0] + 4 * dp, c[1] + 8 * dp, c[0] + 8 * dp, c[1]);
+      ctx.stroke();
+      wire(1.5, 2.25, 1.5, 1.66);
+      wire(1.5, 1.44, 1.5, 0.8);
+    }
+    // элемент в разрыве правой ветви (1.95..1.15)
+    if (ph === 0) {
+      // конденсатор
+      const capY = 1.55;
+      wire(3.7, 1.95, 3.7, capY + 0.08);
+      for (const s of [-1, 1]) {
+        const a = P(3.55, capY + s * 0.08), b = P(3.85, capY + s * 0.08);
+        ctx.strokeStyle = "#d98c4a";
+        ctx.lineWidth = 3.2 * dp;
+        ctx.beginPath(); ctx.moveTo(a[0], a[1]);
+        ctx.lineTo(b[0], b[1]); ctx.stroke();
+      }
+      wire(3.7, capY - 0.08, 3.7, 1.15);
+      placeLabel(u > 0 ? "+" : "−", "#ff7b72",
+                 P(3.7, capY + 0.24)[0], P(3.7, capY + 0.24)[1],
+                 0, -1, 13);
+      placeLabel(u > 0 ? "−" : "+", "#5aa8e8",
+                 P(3.7, capY - 0.18)[0], P(3.7, capY - 0.18)[1],
+                 0, -1, 13);
+      placeLabel(`C = ${(hud.C || 100).toFixed(0)} мкФ`, "#d98c4a",
+                 P(4.32, capY)[0], P(4.32, capY)[1], 0, -1, 11);
+      placeLabel(`X_C = 1/ωC = ${(hud.XC || 1592).toFixed(0)} Ом`,
+                 "#5aa8e8", P(2.6, 2.52)[0], P(2.6, 2.52)[1], 0, -1, 11.5);
+      placeLabel(`I₀ = U₀/X_C = ${(hud.Ic || 3.8).toFixed(1)} мА`,
+                 "#7ce38b", P(2.6, 2.28)[0], P(2.6, 2.28)[1], 0, -1, 11.5);
+      cap("конденсатор: ток ОПЕРЕЖАЕТ напряжение на π/2 — перезарядка идёт полным ходом, когда u только нарастает (панель)");
+    } else {
+      // катушка: вертикальный ряд дуг в ветви
+      wire(3.7, 1.95, 3.7, 1.78);
+      for (let q = 0; q < 4; q++) {
+        const c = P(3.7, 1.72 - q * 0.15);
+        const r = 0.09 * Math.abs(P(1, 0)[0] - P(0, 0)[0]);
+        ctx.strokeStyle = "#d98c4a";
+        ctx.lineWidth = 3 * dp;
+        ctx.beginPath();
+        ctx.arc(c[0], c[1], r, Math.PI / 2, -Math.PI / 2);
+        ctx.stroke();
+      }
+      wire(3.7, 1.27, 3.7, 1.15);
+      placeLabel(`L = ${(hud.L || 0.1).toFixed(2)} Гн`, "#d98c4a",
+                 P(4.28, 1.5)[0], P(4.28, 1.5)[1], 0, -1, 11);
+      placeLabel(`X_L = ωL = ${(hud.XL || 0.63).toFixed(2)} Ом`,
+                 "#5aa8e8", P(2.6, 2.52)[0], P(2.6, 2.52)[1], 0, -1, 11.5);
+      placeLabel(`I₀ = U₀/X_L = ${(hud.Il || 9.5).toFixed(1)} мА`,
+                 "#7ce38b", P(2.6, 2.28)[0], P(2.6, 2.28)[1], 0, -1, 11.5);
+      cap("катушка: ток ОТСТАЁТ от напряжения на π/2 — самоиндукция мешает нарастанию; ⟨p⟩ = 0 (панель)");
+    }
+    // ток: точки (скорость ∝ |i|, реверс сам по знаку)
+    const iRef = ph === 0 ? (hud.Ic || 3.8) : (hud.Il || 9.5);
+    flowDots([[1.5, 2.25], [3.7, 2.25], [3.7, 0.8], [1.5, 0.8],
+              [1.5, 2.25]],
+             Math.sign(i) * Math.min(1, Math.abs(i) / iRef) * 0.5,
+             1, 12);
+    placeLabel(`u = ${u.toFixed(1)} В · i = ${i.toFixed(1)} мА`,
+               "#e8f1ff", P(1.95, 0.5)[0], P(1.95, 0.5)[1], 0, -1, 11.5);
+    placeLabel("⟨p⟩ = 0: реактивное сопротивление теплоты НЕ выделяет",
+               "#ffd166", P(3.6, 0.5)[0], P(3.6, 0.5)[1], 0, -1, 10.5);
+    return;
+  }
+
+
+  // ============ Трансформатор ============
+  if (scene.id === "osc_trans") {
+    const u1 = val(0), u2 = val(1), eta = val(2);
+    const n1 = 200;
+    const n2 = Math.round(hud.phase || 0) === 1 ? 60 : 480;
+    // сердечник
+    {
+      const a = P(1.7, 0.7), b = P(3.5, 2.55);
+      ctx.strokeStyle = "#5268a0";
+      ctx.lineWidth = 9 * dp;
+      ctx.strokeRect(a[0], a[1], b[0] - a[0], b[1] - a[1]);
+    }
+    // первичная обмотка (слева, 8 витков) + источник ~
+    const turnsL = 8;
+    for (let q = 0; q < turnsL; q++) {
+      const yy = 0.95 + q * 0.18;
+      const p0 = P(1.38, yy), p1 = P(1.7, yy);
+      ctx.strokeStyle = "#d98c4a";
+      ctx.lineWidth = 2.6 * dp;
+      ctx.beginPath();
+      ctx.arc((p0[0] + p1[0]) / 2, p0[1], (p1[0] - p0[0]) / 2,
+              Math.PI / 2, -Math.PI / 2);
+      ctx.stroke();
+    }
+    // вторичная (справа): витков ∝ n₂ визуально
+    const turnsR = n2 > 200 ? 8 : 3;
+    const yR0 = 1.15, dR = 0.2;
+    for (let q = 0; q < turnsR; q++) {
+      const yy = yR0 + q * dR;
+      const p0 = P(3.5, yy), p1 = P(3.82, yy);
+      ctx.strokeStyle = "#ff9d2e";
+      ctx.lineWidth = 2.6 * dp;
+      ctx.beginPath();
+      ctx.arc((p0[0] + p1[0]) / 2, p0[1], (p1[0] - p0[0]) / 2,
+              -Math.PI / 2, Math.PI / 2);
+      ctx.stroke();
+    }
+    const yR1 = yR0 + (turnsR - 1) * dR;
+    // первичная цепь: источник ~ слева
+    wire(1.38, 0.95, 1.38, 0.62);
+    wire(1.38, 0.95 + (turnsL - 1) * 0.18 + 0.18, 1.38, 2.5);
+    wire(1.38, 2.5, 1.05, 2.5);
+    wire(1.05, 2.5, 1.05, 1.47);
+    wire(1.05, 1.17, 1.05, 0.62);
+    wire(1.05, 0.62, 1.38, 0.62);
+    {
+      const c = P(1.05, 1.32);
+      ctx.strokeStyle = "#5268a0";
+      ctx.lineWidth = 2 * dp;
+      ctx.beginPath(); ctx.arc(c[0], c[1], 15 * dp, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = "#ffd166";
+      ctx.lineWidth = 1.8 * dp;
+      ctx.beginPath();
+      ctx.moveTo(c[0] - 7 * dp, c[1]);
+      ctx.quadraticCurveTo(c[0] - 3.5 * dp, c[1] - 7 * dp, c[0], c[1]);
+      ctx.quadraticCurveTo(c[0] + 3.5 * dp, c[1] + 7 * dp, c[0] + 7 * dp, c[1]);
+      ctx.stroke();
+      placeLabel(`U₁ = ${(hud.U1 || 12).toFixed(0)} В`, "#ffd166",
+                 P(1.05, 2.72)[0], P(1.05, 2.72)[1], 0, -1, 11.5);
+    }
+    // вторичная цепь: лампа справа
+    wire(3.82, yR0, 4.35, yR0);
+    wire(3.82, yR1, 4.35, yR1);
+    wire(4.35, yR0, 4.35, 1.45 - 0.12);
+    wire(4.35, 1.45 + 0.12, 4.35, yR1);
+    {
+      const c = P(4.35, 1.45);
+      // яркость ∝ P₂ = U₂²/R: нормируем на МАКСИМАЛЬНЫЙ режим
+      // (повышающий) — в понижающем лампа честно тусклая
+      const U2ref = (hud.U1 || 12) * 2.4 * 0.92;
+      const glow = Math.min(1, (u2 * u2) / (U2ref * U2ref));
+      const g = ctx.createRadialGradient(c[0], c[1], 2, c[0], c[1],
+                                          22 * dp);
+      g.addColorStop(0, `rgba(255,209,102,${0.25 + 0.75 * glow})`);
+      g.addColorStop(1, "rgba(255,209,102,0)");
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(c[0], c[1], 22 * dp, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = "#ffd166";
+      ctx.lineWidth = 2 * dp;
+      ctx.beginPath();
+      ctx.arc(c[0], c[1], 9 * dp, 0, Math.PI * 2);
+      ctx.stroke();
+      placeLabel(`U₂ = ${Math.abs(u2).toFixed(1)} В`, "#ff9d2e",
+                 P(4.35, 1.45 + 0.32)[0], P(4.35, 1.45 + 0.32)[1],
+                 0, -1, 11.5);
+    }
+    // токи: точки в обеих цепях — I₁ = I₂·n₂/n₁ (I₂ ∝ U₂)
+    const U2ref2 = (hud.U1 || 12) * 2.4 * 0.92;
+    const i2 = Math.abs(u2) / U2ref2;
+    const i1 = i2 * n2 / 480;
+    flowDots([[1.05, 0.62], [1.05, 2.5], [1.38, 2.5], [1.38, 0.62],
+              [1.05, 0.62]],
+             Math.sign(u1) * Math.min(1, i1) * 0.5, 1, 8);
+    flowDots([[4.35, yR0], [3.82, yR0], [3.82, yR1], [4.35, yR1],
+              [4.35, yR0]],
+             Math.sign(u2) * Math.min(1, i2) * 0.5, 1, 6);
+    placeLabel(`n₁ = ${n1} · n₂ = ${n2} → K = n₁/n₂ = ${(n1 / n2).toFixed(2)}`,
+               "#e8f1ff", P(2.6, 2.78)[0], P(2.6, 2.78)[1], 0, -1, 11.5);
+    placeLabel(`η = P₂/P₁ = ${eta.toFixed(0)}% · I₁ ≈ I₂·n₂/n₁`,
+               "#8b96b3", P(2.6, 0.55)[0], P(2.6, 0.55)[1], 0, -1, 11);
+    cap(n2 > 200
+        ? "повышающий: n₂ = 480 > n₁ — U₂ = U₁·n₂/n₁·η, лампа горит ярко"
+        : "понижающий: n₂ = 60 < n₁ — U₂ упала в 8 раз, лампа тусклая");
+    return;
+  }
+
+
+  // ============ Электромагнитная волна ============
+  if (scene.id === "osc_em") {
+    const ph = Math.round(hud.phase || 0);       // подсцена слева
+    const Ey = val(0), v = val(1), lam = val(2);
+    const om = 2 * Math.PI * 0.8;
+    const eps = hud.eps || 2.25;
+    // среда — подсветка
+    if (ph === 1) {
+      const a = P(0.55, 2.75), b = P(4.85, 0.45);
+      ctx.fillStyle = "rgba(90,168,232,0.06)";
+      ctx.fillRect(a[0], a[1], b[0] - a[0], b[1] - a[1]);
+      ctx.strokeStyle = "rgba(90,168,232,0.25)";
+      ctx.lineWidth = 1 * dp;
+      ctx.setLineDash([5 * dp, 4 * dp]);
+      ctx.strokeRect(a[0], a[1], b[0] - a[0], b[1] - a[1]);
+      ctx.setLineDash([]);
+      placeLabel(`среда: ε = ${eps} → n = √ε = ${Math.sqrt(eps).toFixed(2)}`,
+                 "#5aa8e8", P(1.35, 2.9)[0], P(1.35, 2.9)[1], 0, -1, 11);
+    } else {
+      placeLabel("вакуум: ε = μ = 1", "#8b96b3",
+                 P(1.35, 2.9)[0], P(1.35, 2.9)[1], 0, -1, 11);
+    }
+    // ось распространения
+    const yc = 1.6;
+    arrow(0.55, yc, 4.85, yc, "rgba(139,150,179,0.6)", 1.8);
+    placeLabel("v →", "#8b96b3", P(4.62, yc + 0.14)[0],
+               P(4.62, yc + 0.14)[1], 0, -1, 11);
+    // волна векторов: E (вертикально), B (горизонтально)
+    const lamW = ph === 1 ? 2.6 / Math.sqrt(eps) : 2.6;
+    const kEm = 2 * Math.PI / lamW;
+    for (let q = 0; q <= 22; q++) {
+      const xx = 0.75 + (4.65 - 0.75) * q / 22;
+      const phW = om * t - kEm * (xx - 0.75);
+      const EyW = Math.cos(phW);
+      const Lw = 0.75;
+      arrow(xx, yc, xx, yc + EyW * Lw, "#5aa8e8", 2.2);
+      arrow(xx, yc, xx + EyW * Lw * 0.55, yc, "#ff9d2e", 2);
+    }
+    placeLabel("E", "#5aa8e8", P(0.62, 2.42)[0], P(0.62, 2.42)[1], 0, -1, 13);
+    placeLabel("B", "#ff9d2e", P(1.15, 2.42)[0], P(1.15, 2.42)[1], 0, -1, 13);
+    // маркер λ: НЕПОДВИЖНАЯ размерная линия (λ в среде постоянна —
+    // маркер не прыгает; волна бежит под ним)
+    dimH(0.9, 0.9 + lamW, 0.62,
+         `λ = ${(lam / 1e8).toFixed(2)}·10⁸ м`, "#ffd166");
+    // зонд поля
+    {
+      const zx = 1.6;
+      const zEy = Math.cos(om * t - kEm * (zx - 0.75));
+      const zp = P(zx, yc + zEy * 0.75);
+      ctx.fillStyle = "#7ce38b";
+      ctx.beginPath();
+      ctx.arc(zp[0], zp[1], 4.5 * dp, 0, Math.PI * 2);
+      ctx.fill();
+      placeLabel("зонд E(t)", "#7ce38b", P(zx, yc + 1.02)[0],
+                 P(zx, yc + 1.02)[1], 0, -1, 10.5);
+    }
+    placeLabel(`v = ${v.toFixed(2)}·10⁸ м/с ${ph === 1 ? "= c/n" : "= c"}`,
+               "#e8f1ff", P(3.7, 2.9)[0], P(3.7, 2.9)[1], 0, -1, 11.5);
+    placeLabel("E ⊥ B ⊥ v — поперечная волна", "#5268a0",
+               P(2.6, 0.5)[0], P(2.6, 0.5)[1], 0, -1, 11);
+    cap(ph === 1
+        ? "в среде v = c/n, λ сжалась в n раз — ν та же (её задал источник)"
+        : "в вакууме v = c = 3·10⁸ м/с; E и B синфазны — зонд качается с частотой источника");
+    return;
+  }
+}
+
+// ---------- Колебания: панель графиков (раздел osc) ----------
+// Информативные времянки каналов с юнитами; заголовок панели —
+// в graphTitle (какой физический смысл кривых).
+function drawOscPanel(scene, w, h) {
+  const n = scene.frames.length;
+  if (n < 2) return;
+  const vals = scene.frameVals || [];
+  const ch = i => vals.map(v => (v && v[i] !== undefined) ? v[i] : 0);
+  let series = [], units = "";
+  if (scene.id === "osc_harm") {
+    series = [
+      { arr: ch(0), color: "#e8f1ff", lbl: "x" },
+      { arr: ch(1), color: "#7ce38b", lbl: "v" },
+      { arr: ch(2), color: "#ff7b72", lbl: "a" },
+    ];
+    units = "x м; v м/с; a м/с²";
+  } else if (scene.id === "osc_pendulum") {
+    series = [
+      { arr: ch(0), color: "#5aa8e8", lbl: "α" },
+      { arr: ch(1), color: "#7ce38b", lbl: "v" },
+      { arr: ch(2), color: "#ffd166", lbl: "T", dash: true },
+    ];
+    units = "α °; v м/с; T с";
+  } else if (scene.id === "osc_spring") {
+    series = [
+      { arr: ch(0), color: "#e8f1ff", lbl: "x" },
+      { arr: ch(2), color: "#7ce38b", lbl: "E_к" },
+      { arr: ch(3), color: "#5aa8e8", lbl: "E_п" },
+    ];
+    units = "x м; E Дж";
+  } else if (scene.id === "osc_wave") {
+    series = [
+      { arr: ch(0), color: "#7ce38b", lbl: "зонд 1" },
+      { arr: ch(1), color: "#ffd166", lbl: "зонд 2" },
+    ];
+    units = "y м";
+  } else if (scene.id === "osc_lc") {
+    series = [
+      { arr: ch(0), color: "#ff7b72", lbl: "q" },
+      { arr: ch(1), color: "#7ce38b", lbl: "I" },
+    ];
+    units = "q Кл; I А";
+  } else if (scene.id === "osc_ac") {
+    series = [
+      { arr: ch(0), color: "#5aa8e8", lbl: "u" },
+      { arr: ch(1).map(v => v * 10), color: "#7ce38b", lbl: "i×10" },
+      { arr: ch(2), color: "#ffd166", lbl: "p = u·i" },
+    ];
+    units = "u В; i×10 А; p Вт";
+  } else if (scene.id === "osc_xc") {
+    series = [
+      { arr: ch(0), color: "#5aa8e8", lbl: "u" },
+      { arr: ch(1), color: "#7ce38b", lbl: "i" },
+      { arr: ch(2).map(v => v * 0.1), color: "#ffd166", lbl: "p×0.1" },
+    ];
+    units = "u В; i мА; p×0.1 Вт";
+  } else if (scene.id === "osc_trans") {
+    series = [
+      { arr: ch(0), color: "#ffd166", lbl: "u₁" },
+      { arr: ch(1), color: "#ff9d2e", lbl: "u₂" },
+    ];
+    units = "u В";
+  } else if (scene.id === "osc_em") {
+    series = [
+      { arr: ch(0), color: "#5aa8e8", lbl: "E_зонда" },
+      { arr: ch(1), color: "#ffd166", lbl: "v/10⁸", dash: true },
+    ];
+    units = "E (отн.); v ·10⁸ м/с";
   } else return;
   tdSeriesPlot(scene, series, units, w, h);
 }
@@ -7171,9 +8124,11 @@ function drawDcScene(scene, st, view, w, h) {
     wloop(loop);
     dot(0.85, 2.2); dot(4.45, 2.2); dot(4.45, 0.9); dot(0.85, 0.9);
     electrons(loop, 0.05 + I * 0.025);
-    const ph = t < (hud.t1 || 2) ? 1 : 2;
-    cap(`фаза ${ph}: ток ${ph === 1 ? "I₁" : "I₂"} — электроны быстрее,` +
-        ` заряд набирается`);
+    const phSel = Math.round(hud.phase || 0);
+    const ph = phSel === 0 ? (t < (hud.t1 || 2) ? 1 : 2) : phSel;
+    cap(phSel === 0
+        ? `фаза ${ph}: ток ${ph === 1 ? "I₁" : "I₂"} — электроны быстрее, заряд набирается`
+        : `подсцена: ток ${ph === 1 ? "I₁" : "I₂"} постоянный — q = It растёт линейно`);
     placeLabel(`q = ${q.toFixed(2)} Кл (площадь под I(t))`,
                "#ffd166", P(3.55, 1.6)[0], P(3.55, 1.6)[1], 0, -1, 11);
     placeLabel(`I_ср = q/t = ${avg.toFixed(2)} А`, "#5aa8e8",
@@ -7468,7 +8423,7 @@ function drawDcScene(scene, st, view, w, h) {
   if (scene.id === "dc_batteries") {
     const e = val(0), I = val(1);
     const dur = scene.frames[scene.frames.length - 1][0];
-    const ph = t < dur / 3 ? 1 : t < 2 * dur / 3 ? 2 : 3;
+    const ph = Math.round(hud.phase || 0) + 1;   // подсцена слева
     const tr = trR(), tm = trM();
     battery(0.8, 1.55, "ε₁", "", `ε₁ = ${hud.emf1} В, r`);
     resistor(3.2, 2.25, "R", `ε_экв = ${e.toFixed(0)} В`, "#ffd166");
@@ -7715,8 +8670,7 @@ function drawDcScene(scene, st, view, w, h) {
   // ---- Ток в газах: ионизатор, пары, плато ----
   if (scene.id === "dc_gas") {
     const n = val(0), I = val(1);
-    const dur = scene.frames[scene.frames.length - 1][0];
-    const on = t < dur * 0.65;
+    const on = Math.round(hud.phase || 0) === 0;  // подсцена слева
     const x0 = 1.0, x1 = 4.2, y0 = 0.95, y1 = 2.35;
     const a = P(x0, y1), b = P(x1, y0);
     ctx.strokeStyle = "#6b7690";
@@ -7776,8 +8730,8 @@ function drawDcScene(scene, st, view, w, h) {
   // ---- Вакуумный диод ----
   if (scene.id === "dc_vacuum") {
     const T = val(0), U = val(1), I = val(2);
-    const dur = scene.frames[scene.frames.length - 1][0];
-    const rev = t >= dur * 7 / 9;
+    const phSel = Math.round(hud.phase || 0);    // подсцена слева
+    const rev = phSel === 2;                      // реверс батареи
     const c = P(2.6, 1.75), r = 55 * dp;
     ctx.strokeStyle = "#6b7690";
     ctx.lineWidth = 2.6 * dp;
@@ -7860,8 +8814,7 @@ function drawDcScene(scene, st, view, w, h) {
   // ---- Приборы: вольтметр шунтирует ----
   if (scene.id === "dc_meters") {
     const Uizm = val(0), Uist = val(1), err = val(2);
-    const dur = scene.frames[scene.frames.length - 1][0];
-    const ph = t < dur / 3 ? 1 : t < 2 * dur / 3 ? 2 : 3;
+    const ph = Math.round(hud.phase || 0) + 1;   // подсцена слева
     const rvTxt = ph === 1 ? "R_V = R/10 (плохой)" :
                   ph === 2 ? "R_V = R" : "R_V = 1 МОм (хороший)";
     const tr = trR(), tm = trM();
@@ -8558,6 +9511,30 @@ function graphTitle(scene) {
       dc_vacuum:    "Эмиссия: T и ток",
       dc_meters:    "Вольтметр: U_изм и U_ист",
     }[scene.id] || "Электрический ток";
+  if (scene.section === "mg")
+    return {
+      mg_ampere:  "Сила Ампера: F, I, α",
+      mg_coil:    "Рамка: α и момент M",
+      mg_lorentz: "R, v растут — T = const!",
+      mg_field:   "B(I): наклон конфигурации",
+      mg_wires:   "Провода: F ~ 1/d",
+      mg_flux:    "Φ и ε — сдвиг π/2",
+      mg_rod:     "Стержень: v, I, F",
+      mg_rl:      "RL-цепь: I, ε_si, W",
+      mg_lenz:    "Φ(x): рост и возврат",
+    }[scene.id] || "Магнетизм";
+  if (scene.section === "osc")
+    return {
+      osc_harm:     "x, v, a — сдвиги фаз",
+      osc_pendulum: "α(t): T = 2π√(l/g)",
+      osc_spring:   "x и энергии: E = const",
+      osc_wave:     "зонды: сдвиг фаз Δφ",
+      osc_lc:       "q и I: сдвиг π/2",
+      osc_ac:       "u, i, p и средняя P",
+      osc_xc:       "u и i: сдвиг ±π/2",
+      osc_trans:    "u₁ и u₂ = U₁·n₂/n₁",
+      osc_em:       "E(t) зонда в среде",
+    }[scene.id] || "Колебания";
   if (scene.section === "work")
     return {
       work_force:         "Работы сил",
@@ -8632,6 +9609,10 @@ function drawEnergy() {
     drawElPanel(scene, w, h);
   if (scene.section === "mg") {
     drawMgPanel(scene, w, h);
+    return;
+  }
+  if (scene.section === "osc") {
+    drawOscPanel(scene, w, h);
     return;
   }
   if (scene.section === "dc") {
@@ -9197,6 +10178,7 @@ window.addEventListener("keydown", e => {
                        el: "Электростатика",
                        dc: "Электрический ток",
                        mg: "Магнетизм",
+                       osc: "Колебания",
                        mechanics: "Механика" };
   const secs = $("sections");
   for (const sec of order) {

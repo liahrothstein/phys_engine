@@ -67,6 +67,10 @@ struct ForceVec {
 struct ParamField {
     std::string name, label, unit;
     double min = 0.0, max = 1.0, step = 1.0, value = 0.0;
+    // Выбор подсцены (не пусто → UI рисует <select> вместо ползунка;
+    // value — индекс варианта 0..choices.size()−1, клампится по
+    // min/max = 0..size−1 как обычное числовое поле).
+    std::vector<std::string> choices;
 };
 
 // Строка блока «Теория»: формула + расшифровка величин.
@@ -296,6 +300,7 @@ inline std::vector<SectionInfo> sections() {
         {"el", "Электростатика"},
         {"dc", "Электрический ток"},
         {"mg", "Магнетизм"},
+        {"osc", "Колебания"},
     };
 }
 
@@ -471,6 +476,7 @@ struct AtwoodParams {
 // (разгон → равномерно → торможение); вес P = k·x видно по пружине,
 // P = m(g ± a): перегрузка при разгоне вверх, невесомость при a = g вниз.
 struct ElevatorParams {
+    int phase = 0;      // 0 — покой; 1 — разгон; 2 — равномерно; 3 — торможение
     double m = 2.0;          // кг — груз
     double a = 3.0;          // м/с² — ускорение лифта (±, > 0 — вверх)
     double k = 60.0;         // Н/м — жёсткость весов
@@ -1196,6 +1202,7 @@ struct TdCapacityParams {
     double duration = 12.0;    // 0 — авто
 };
 struct TdPhasesParams {
+    int phase = 0;             // 0 — весь ход; 1..5 — только стадия k
     double m = 0.1;            // масса вещества, кг
     double P = 25000.0;        // мощность нагревателя, Вт
     double T0 = -20.0;         // старт: лёд при T0, °C
@@ -1317,6 +1324,7 @@ struct ElSphereParams {
 // == Магнетизм (раздел mg, конспект educon.by «11. Магнетизм») —
 // модельные сцены: точные формулы в каналах кадра ==
 struct MgAmpereParams {
+    int phase = 0;              // 0 — свип I; 1 — свип α; 2 — свип B
     double B = 0.5;             // Тл, индукция поля
     double Imax = 4.0;          // А, максимальный ток
     double l = 0.5;             // м, длина проводника
@@ -1339,6 +1347,7 @@ struct MgLorentzParams {
     double duration = 10.0;
 };
 struct MgFieldParams {
+    int phase = 0;              // 0 — провод; 1 — виток; 2 — соленоид
     double Imax = 5.0;          // А
     double rProbe = 0.01;      // м, зонд у провода (1 см)
     double Rloop = 0.02;       // м, радиус витка
@@ -1347,12 +1356,14 @@ struct MgFieldParams {
     double duration = 12.0;
 };
 struct MgWiresParams {
+    int phase = 0;              // 0 — сонаправленные; 1 — встречные
     double I = 5.0;             // А, токи обоих проводов
     double d0 = 0.05;          // м, начальное расстояние
     double squeeze = 0.3;      // амплитуда хода (доли d0)
     double duration = 8.0;
 };
 struct MgFluxParams {
+    int phase = 0;              // 0 — медленно ω₁; 1 — быстро ω₂
     double B = 0.1;             // Тл
     double S = 0.01;           // м², площадь рамки
     int N = 100;                // витков
@@ -1375,10 +1386,102 @@ struct MgRlParams {
     double duration = 12.0;
 };
 struct MgLenzParams {
+    int phase = 0;              // 0 — входит; 1 — покой; 2 — выходит
     double PhiMax = 5e-4;      // Вб (0.5 мВб)
     double Rc = 0.1;           // Ом, сопротивление кольца
     double duration = 12.0;
 };
+
+// == Раздел «Колебания» (по конспекту educon «12. Колебания») ==
+struct OscHarmParams {
+    double A = 0.2;            // м, амплитуда
+    double T = 2.0;            // с, период колебаний
+    double phi0 = 0.0;         // °, начальная фаза
+    double duration = 9.0;
+};
+struct OscPendulumParams {
+    int phase = 0;             // 0 — Земля (l, g); 1 — нить ×4; 2 — Луна (g/6)
+    double l = 1.0;            // м, длина нити
+    double alpha0 = 8.0;       // °, амплитуда (малые углы!)
+    double g = 9.81;           // м/с²
+    double duration = 12.0;
+};
+struct OscSpringParams {
+    double m = 0.4;            // кг
+    double k = 10.0;           // Н/м
+    double A = 0.12;           // м, амплитуда вокруг равновесия x₀
+    double g = 9.81;           // м/с²
+    double duration = 9.0;
+};
+struct OscWaveParams {
+    int phase = 0;             // 0 — среда 1 (u = 3 м/с); 1 — среда 2 (u = u₂)
+    double nu = 2.0;           // Гц, частота (не меняется при смене среды)
+    double A = 0.12;           // м, амплитуда частиц
+    double u2 = 1.5;           // м/с, скорость в среде 2
+    double duration = 10.0;
+};
+struct OscLcParams {
+    double L = 1.0;            // Гн
+    double C = 0.25;           // Ф (250 мФ — суперконденсатор:
+                                // демонстрационный масштаб времени)
+    double q0 = 1.0;            // Кл (суперконденсатор 0.25 Ф при 4 В)
+    double duration = 10.0;
+};
+struct OscAcParams {
+    double U0 = 10.0;          // В, амплитудное напряжение
+    double R = 10.0;           // Ом
+    double nu = 1.0;           // Гц (масштаб осциллограмм)
+    double duration = 10.0;
+};
+struct OscXcParams {
+    int phase = 0;             // 0 — конденсатор в цепи; 1 — катушка
+    double U0 = 6.0;           // В
+    double nu = 1.0;           // Гц
+    double C = 100e-6;         // Ф (100 мкФ)
+    double L = 0.1;            // Гн
+    double duration = 10.0;
+};
+struct OscTransParams {
+    int phase = 0;             // 0 — повышающий (n₂ = 480); 1 — понижающий (n₂ = 60)
+    double U1 = 12.0;          // В (действующее первички)
+    double loss = 8.0;         // %, потери в обмотках/сердечнике
+    double duration = 10.0;
+};
+struct OscEmParams {
+    int phase = 0;             // 0 — вакуум; 1 — среда (ε = eps)
+    double eps = 2.25;         // ε среды (стекло ~1.5²)
+    double mu = 1.0;          // μ среды
+    double duration = 10.0;
+};
+
+OscHarmParams makeOscHarmParams(
+    const std::map<std::string, double>& in);
+OscPendulumParams makeOscPendulumParams(
+    const std::map<std::string, double>& in);
+OscSpringParams makeOscSpringParams(
+    const std::map<std::string, double>& in);
+OscWaveParams makeOscWaveParams(
+    const std::map<std::string, double>& in);
+OscLcParams makeOscLcParams(
+    const std::map<std::string, double>& in);
+OscAcParams makeOscAcParams(
+    const std::map<std::string, double>& in);
+OscXcParams makeOscXcParams(
+    const std::map<std::string, double>& in);
+OscTransParams makeOscTransParams(
+    const std::map<std::string, double>& in);
+OscEmParams makeOscEmParams(
+    const std::map<std::string, double>& in);
+
+SceneMeta buildOscHarm(World& w, const OscHarmParams& p = {});
+SceneMeta buildOscPendulum(World& w, const OscPendulumParams& p = {});
+SceneMeta buildOscSpring(World& w, const OscSpringParams& p = {});
+SceneMeta buildOscWave(World& w, const OscWaveParams& p = {});
+SceneMeta buildOscLc(World& w, const OscLcParams& p = {});
+SceneMeta buildOscAc(World& w, const OscAcParams& p = {});
+SceneMeta buildOscXc(World& w, const OscXcParams& p = {});
+SceneMeta buildOscTrans(World& w, const OscTransParams& p = {});
+SceneMeta buildOscEm(World& w, const OscEmParams& p = {});
 
 MgAmpereParams makeMgAmpereParams(
     const std::map<std::string, double>& in);
@@ -1412,6 +1515,7 @@ SceneMeta buildMgLenz(World& w, const MgLenzParams& p = {});
 // == Постоянный ток (раздел dc, конспект educon.by «Электрический
 // ток») — модельные сцены: точные формулы в каналах кадра ==
 struct DcCurrentParams {
+    int phase = 0;              // 0 — обе фазы I₁→I₂; 1 — только I₁; 2 — только I₂
     double I1 = 2.0;            // А, фаза 1
     double I2 = 5.0;            // А, фаза 2
     double t1 = 2.0;            // с, длительность фазы 1
@@ -1453,6 +1557,7 @@ struct DcFullParams {
     double duration = 7.0;      // R растёт 0.5 → 11.5 Ом
 };
 struct DcBatteriesParams {
+    int phase = 0;              // 0 — ε₁; 1 — ε₁+ε₂; 2 — ε₁−ε₂
     double emf1 = 9.0;          // В
     double emf2 = 3.0;          // В
     double R = 5.0;             // Ом, нагрузка
@@ -1476,16 +1581,19 @@ struct DcElectrolysisParams {
     double duration = 9.0;
 };
 struct DcGasParams {
+    int phase = 0;              // 0 — ионизатор включён; 1 — выключен
     double beta = 40.0;         // пар/с, мощность ионизатора
     double tau = 1.0;           // с, вынос ионов на электроды
     double gam = 0.01;          // рекомбинация γn²
     double duration = 7.0;      // ON до 0.65·duration, потом OFF
 };
 struct DcVacuumParams {
+    int phase = 0;              // 0 — холодный катод; 1 — накал; 2 — реверс
     double In = 2.0;            // А, ток насыщения (Ричардсон при T_гор)
     double duration = 9.0;      // 3 фазы: холод / накал / реверс
 };
 struct DcMetersParams {
+    int phase = 0;              // 0 — R_V = R/10; 1 — R_V = R; 2 — R_V = 1 МОм
     double U = 10.0;            // В
     double R = 100.0;           // Ом, нагрузка
     double RA = 10.0;           // Ом, амперметр (в цепи!)
