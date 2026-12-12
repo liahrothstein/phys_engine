@@ -2375,3 +2375,245 @@ TEST_CASE("Трансформатор и ЭМ-волна: U₂/U₁ = n₂/n₁,
     CHECK(me.frameValues({}, 1.0)[2] == doctest::Approx(
               lam0).epsilon(1e-6));
 }
+
+// == Оптика: физика модельных сцен (законы на каналах кадра) ==
+
+TEST_CASE("Оптика: свет — ν = c/λ, T = 1/ν, шкала ЭМ-волн") {
+    using namespace phys;
+    scenes::OptLightParams p;   // видимый свет, скан 780→380 нм
+    World w; auto meta = scenes::buildOptLight(w, p);
+    CHECK(meta.id == "opt_light");
+    // t = 0: λ = 780 нм → ν = c/λ, T = λ/c, lg ν = lg c − lg λ
+    const auto v0 = meta.frameValues({}, 0.0);
+    CHECK(v0[0] == doctest::Approx(760.0).epsilon(1e-12));
+    CHECK(v0[1] == doctest::Approx(2.99792458e5 / 760.0).epsilon(1e-9));
+    CHECK(v0[2] == doctest::Approx(760.0 / 299.792458).epsilon(1e-9));
+    CHECK(v0[4] == doctest::Approx(-v0[3] + std::log10(2.998e8))
+              .epsilon(1e-9));
+    // T·ν = 1 и λ·ν = c в любой точке (инварианты гиперболы)
+    CHECK(v0[2] * v0[1] * 1e-3 == doctest::Approx(1.0).epsilon(1e-9));
+    // конец скана: λ_min (фиолетовый «чаще» красного почти вдвое)
+    const auto v1 = meta.frameValues({}, p.duration);
+    CHECK(v1[0] == doctest::Approx(p.lamMin).epsilon(1e-12));
+    CHECK(v1[1] == doctest::Approx(2.99792458e5 / p.lamMin).epsilon(1e-9));
+    // подсцена «вся шкала»: lg λ линейно от −3 (1 мм) к −14 (10 фм)
+    p.phase = 1;
+    World w2; auto m2 = scenes::buildOptLight(w2, p);
+    const auto s0 = m2.frameValues({}, 0.0);
+    CHECK(s0[3] == doctest::Approx(-3.0).epsilon(1e-12));
+    CHECK(s0[0] == doctest::Approx(1e6).epsilon(1e-9));   // 1 мм в нм
+    const double tEnd = 0.85 * p.duration;
+    const auto s1 = m2.frameValues({}, tEnd);
+    CHECK(s1[3] == doctest::Approx(-14.0).epsilon(1e-12));
+    CHECK(s1[0] == doctest::Approx(1e-5).epsilon(1e-9));  // 10 фм в нм
+    for (double t = 0.0; t <= p.duration; t += 0.7) {
+        const auto v = m2.frameValues({}, t);
+        // λ(нм)·ν(ТГц) = c(нм·ТГц) = 2.998e5
+        CHECK(v[0] * v[1] == doctest::Approx(2.99792458e5).epsilon(1e-9));
+    }
+}
+
+TEST_CASE("Оптика: Юнг — Δ = dx/ℓ, max Δ = mλ, min (2m−1)λ/2, Δx = λℓ/d") {
+    using namespace phys;
+    scenes::OptYoungParams p;   // λ=550 нм, d=0.2 мм, ℓ=1.8 м
+    World w; auto meta = scenes::buildOptYoung(w, p);
+    CHECK(meta.id == "opt_young");
+    const double d = 0.2e-3, l = 1.8, lam = 550e-9;
+    const double dx = lam * l / d * 1e3;          // мм: полоса 4.95
+    // центр скана: x = 0 → Δ = 0, I = cos²(0) = 1
+    const double tc = 0.5 * 0.85 * p.duration;
+    const auto vc = meta.frameValues({}, tc);
+    CHECK(vc[0] == doctest::Approx(0.0).epsilon(1e-9));
+    CHECK(vc[1] == doctest::Approx(0.0).epsilon(1e-9));
+    CHECK(vc[2] == doctest::Approx(1.0).epsilon(1e-9));
+    // первый минимум: x = λℓ/(2d) → Δ = λ/2 → I = cos²(π/2) = 0
+    const double xMin1 = lam * l / (2 * d) * 1e3;  // мм
+    const double uMin = (xMin1 + 3.2 * dx) / (6.4 * dx);
+    const auto vm = meta.frameValues({}, uMin * 0.85 * p.duration);
+    CHECK(vm[0] == doctest::Approx(xMin1).epsilon(1e-9));
+    CHECK(vm[1] == doctest::Approx(275.0).epsilon(1e-9));  // λ/2 в нм
+    CHECK(vm[2] == doctest::Approx(0.0).epsilon(1e-6));
+    // на всех ярких максимумах Δ/λ — целое (порядок m)
+    for (double t = 0.0; t <= 0.85 * p.duration; t += 0.01) {
+        const auto v = meta.frameValues({}, t);
+        if (v[2] > 0.995) {           // окно максимума: |Δ/λ − m| < 0.016
+            const double ratio = v[1] / 550.0;      // оба в нм
+            CHECK(std::abs(ratio - std::round(ratio)) < 0.025);
+        }
+    }
+    // белая подсцена: в m = 0 оба максимума (I_v = I_r = 1);
+    // в порядке 1 максимумы 440 и 680 нм разведены (полосы цветные)
+    p.phase = 1;
+    World w2; auto mw = scenes::buildOptYoung(w2, p);
+    const auto b0 = mw.frameValues({}, tc);
+    CHECK(b0[2] == doctest::Approx(1.0).epsilon(1e-9));
+    CHECK(b0[3] == doctest::Approx(1.0).epsilon(1e-9));
+    const double xV1 = 440e-9 * l / d * 1e3;   // мм: фиолет m=1
+    const double xR1 = 680e-9 * l / d * 1e3;   // мм: красный m=1
+    const auto bV = mw.frameValues(
+        {}, (xV1 + 3.2 * dx) / (6.4 * dx) * 0.85 * p.duration);
+    CHECK(bV[0] == doctest::Approx(xV1).epsilon(1e-9));
+    CHECK(bV[2] == doctest::Approx(1.0).epsilon(1e-9));
+    CHECK(bV[3] < 0.5);   // красный на фиолетовом m=1 — тёмный
+    const auto bR = mw.frameValues(
+        {}, (xR1 + 3.2 * dx) / (6.4 * dx) * 0.85 * p.duration);
+    CHECK(bR[3] == doctest::Approx(1.0).epsilon(1e-9));
+    CHECK(bR[2] < 0.5);   // фиолет на красном m=1 — тёмный
+}
+
+TEST_CASE("Оптика: решётка — d·sin φ = mλ, m_max = d/λ") {
+    using namespace phys;
+    scenes::OptGratingParams p;  // λ=550, d=4 мкм, N=8
+    World w; auto meta = scenes::buildOptGrating(w, p);
+    CHECK(meta.id == "opt_grating");
+    const double d = 4e-6, lam = 550e-9;
+    const int mmax = (int)std::floor(d / lam);     // 7
+    // главный максимум порядка m: sin φ = mλ/d → I = 1
+    for (int m = 0; m <= mmax; ++m) {
+        const double sp = m * lam / d;
+        if (sp > 0.96) break;                      // вне скана
+        const double tEx = (sp + 0.96) / 1.92 * 0.85 * p.duration;
+        const auto v = meta.frameValues({}, tEx);
+        CHECK(v[2] == doctest::Approx(1.0).epsilon(2e-3));
+    }
+    // между главными максимумами — почти темно (N волн гасятся)
+    CHECK(meta.frameValues({}, 0.5 * 0.85 * p.duration)[2] ==
+          doctest::Approx(1.0).epsilon(1e-9));    // sin φ = 0 — центр
+    const double spHalf = 0.5 * lam / d;          // середина 0..1
+    const double tH = (spHalf + 0.96) / 1.92 * 0.85 * p.duration;
+    CHECK(meta.frameValues({}, tH)[2] < 0.2);
+    // белый: только m = 0 совпадает у 440 и 680 нм
+    p.phase = 1;
+    World w2; auto mw = scenes::buildOptGrating(w2, p);
+    const double tC = 0.96 / 1.92 * 0.85 * p.duration;
+    const auto b = mw.frameValues({}, tC);
+    CHECK(b[2] == doctest::Approx(1.0).epsilon(1e-9));
+    CHECK(b[3] == doctest::Approx(1.0).epsilon(1e-9));
+    // порядок 1: фиолет (440) при sinφ = 0.11, красный (680) — при 0.17
+    const double tV = (440e-9 / d + 0.96) / 1.92 * 0.85 * p.duration;
+    CHECK(mw.frameValues({}, tV)[2] ==
+          doctest::Approx(1.0).epsilon(2e-3));
+    CHECK(mw.frameValues({}, tV)[3] < 0.5);   // красный там ещё тёмный
+}
+
+TEST_CASE("Оптика: Снелл — sin α/sin β = n₂/n₁, ПВО за α_пр") {
+    using namespace phys;
+    scenes::OptGeomParams p;   // воздух → вода, alphaMax = 85°
+    World w; auto m0 = scenes::buildOptGeom(w, p);
+    CHECK(m0.id == "opt_geom");
+    for (double t = 0.0; t <= p.duration; t += 0.25) {
+        const auto v = m0.frameValues({}, t);
+        const double a = v[0] * std::numbers::pi / 180.0;
+        CHECK(v[2] == doctest::Approx(std::sin(a)).epsilon(1e-12));
+        CHECK(v[3] == doctest::Approx(std::sin(a) / 1.33).epsilon(1e-9));
+        CHECK(v[1] == doctest::Approx(std::asin(v[3]) * 180.0 /
+                                      std::numbers::pi).epsilon(1e-9));
+    }
+    // конкретная точка: α = 30° → sin β = 0.5/1.33, β ≈ 22.1°
+    const auto v30 = m0.frameValues({}, 30.0 / 85.0 * 0.85 * p.duration);
+    CHECK(v30[0] == doctest::Approx(30.0).epsilon(1e-9));
+    CHECK(v30[3] == doctest::Approx(0.5 / 1.33).epsilon(1e-9));
+    CHECK(v30[1] == doctest::Approx(22.08).epsilon(0.02));
+    // воздух → стекло (n = 1.5): β меньше при том же α
+    p.phase = 1;
+    World w2; auto m1 = scenes::buildOptGeom(w2, p);
+    const auto s1 = m1.frameValues({}, 60.0 / 85.0 * 0.85 * p.duration);
+    CHECK(s1[3] == doctest::Approx(
+              std::sin(60.0 * std::numbers::pi / 180.0) / 1.5).epsilon(1e-9));
+    // вода → воздух: ПВО за α_пр = arcsin(1/1.33) ≈ 48.75°
+    p.phase = 2;
+    World w3; auto m2 = scenes::buildOptGeom(w3, p);
+    const auto vb = m2.frameValues({}, 47.0 / 85.0 * 0.85 * p.duration);
+    CHECK(vb[0] < 48.75);
+    CHECK(vb[3] <= 1.0);                       // решение Снелла ещё есть
+    const auto va = m2.frameValues({}, 60.0 / 85.0 * 0.85 * p.duration);
+    CHECK(va[0] > 48.75);
+    CHECK(va[3] > 1.0);                        // Снелл требует sin β > 1
+    CHECK(va[1] == doctest::Approx(90.0).epsilon(1e-9));  // нет луча
+    // в воздухе и стекле скан даёт sin β < 1 на всём протяжении
+    for (double t = 0.0; t <= p.duration; t += 0.5) {
+        CHECK(m1.frameValues({}, t)[3] < 1.0);
+        CHECK(m0.frameValues({}, t)[3] < 1.0);
+    }
+}
+
+TEST_CASE("Оптика: линза — 1/d + 1/f = 1/F, Γ = f/d, D = 1/F") {
+    using namespace phys;
+    // подсцена 0: собирающая, ДЕЙСТВИТЕЛЬНОЕ (d > F), скан 3.6 → F+0.12
+    scenes::OptLensParams p;   // F = 0.9, dMin = 0.55 → d1 = max(0.55, 1.02)
+    World w; auto m = scenes::buildOptLens(w, p);
+    CHECK(m.id == "opt_lens");
+    const double F = 0.9, dEnd0 = 1.02;
+    const auto fRaw = [F](double d) {                 // с клампом ±3.5
+        double f = F * d / (d - F);
+        if (f > 3.5) f = 3.5;
+        if (f < -3.5) f = -3.5;
+        return f;
+    };
+    for (double t = 0.0; t <= p.duration; t += 0.05) {
+        const auto v = m.frameValues({}, t);
+        const double d = v[0], f = v[1];
+        CHECK(d >= F + 0.119);                 // вся подсцена: d > F
+        CHECK(f > 0.0);                        // действительное
+        CHECK(f == doctest::Approx(fRaw(d)).epsilon(1e-12));
+        CHECK(v[2] == doctest::Approx(f / d).epsilon(1e-12));
+        // формула линзы — там, где кламп не сработал
+        if (std::abs(f) < 3.499)
+            CHECK(1.0 / d + 1.0 / f ==
+                  doctest::Approx(1.0 / F).epsilon(1e-9));
+    }
+    // d = 2F → f = 2F, Γ = 1 (равное); d = 1.4F → f = 3.5F, Γ = 2.5
+    const double t2F = (2 * F - 3.6) / (dEnd0 - 3.6) * 0.85 * p.duration;
+    const auto v2F = m.frameValues({}, t2F);
+    CHECK(v2F[0] == doctest::Approx(2 * F).epsilon(1e-9));
+    CHECK(v2F[1] == doctest::Approx(2 * F).epsilon(1e-9));
+    CHECK(v2F[2] == doctest::Approx(1.0).epsilon(1e-9));
+    const double d14 = 1.4 * F;
+    const double t14 = (d14 - 3.6) / (dEnd0 - 3.6) * 0.85 * p.duration;
+    const auto v14 = m.frameValues({}, t14);
+    CHECK(v14[1] == doctest::Approx(3.5 * F).epsilon(1e-9));
+    CHECK(v14[2] == doctest::Approx(2.5).epsilon(1e-9));
+    // конец скана: d = F + 0.12 → f у клампа (+3.5), Γ = 3.5/1.02
+    const auto vEnd0 = m.frameValues({}, p.duration);
+    CHECK(vEnd0[0] == doctest::Approx(dEnd0).epsilon(1e-9));
+    CHECK(vEnd0[1] == doctest::Approx(3.5).epsilon(1e-12));
+
+    // подсцена 1: собирающая, ЛУПА (d < F), скан 0.95F → min(dMin, 0.9F)
+    p.phase = 1;
+    World wL; auto ml = scenes::buildOptLens(wL, p);
+    const double d0L = 0.95 * F, d1L = 0.55;   // min(0.55, 0.81)
+    for (double t = 0.0; t <= p.duration; t += 0.05) {
+        const auto v = ml.frameValues({}, t);
+        const double d = v[0], f = v[1];
+        CHECK(d <= F + 1e-9);                  // вся подсцена: d < F
+        CHECK(f < -1e-9);                      // мнимое
+        CHECK(f == doctest::Approx(fRaw(d)).epsilon(1e-12));
+        CHECK(v[2] == doctest::Approx(f / d).epsilon(1e-12));
+        CHECK(v[2] < -1.0);                    // увеличенное (|Γ| > 1)
+        if (std::abs(f) < 3.499)
+            CHECK(1.0 / d + 1.0 / f ==
+                  doctest::Approx(1.0 / F).epsilon(1e-9));
+    }
+    // границы скана лупы: старт у фокуса (f у −клампа), финиш dMin
+    const auto vL0 = ml.frameValues({}, 0.0);
+    CHECK(vL0[0] == doctest::Approx(d0L).epsilon(1e-9));
+    CHECK(vL0[1] == doctest::Approx(-3.5).epsilon(1e-6));
+    const auto vL1 = ml.frameValues({}, p.duration);
+    CHECK(vL1[0] == doctest::Approx(d1L).epsilon(1e-9));
+    CHECK(vL1[1] == doctest::Approx(
+              F * d1L / (d1L - F)).epsilon(1e-9));   // −1.41 м
+
+    // подсцена 2: рассеивающая — f < 0 всегда, |Γ| < 1
+    p.phase = 2;
+    World w2; auto md = scenes::buildOptLens(w2, p);
+    for (double t = 0.0; t <= p.duration; t += 0.3) {
+        const auto v = md.frameValues({}, t);
+        CHECK(v[1] < -1e-9);
+        CHECK(v[2] < 0.0);
+        CHECK(v[2] > -1.0);
+        // 1/d + 1/f = 1/F с F < 0
+        CHECK(1.0 / v[0] + 1.0 / v[1] ==
+              doctest::Approx(1.0 / (-F)).epsilon(1e-9));
+    }
+}
+

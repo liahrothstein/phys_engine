@@ -1297,6 +1297,8 @@ function draw() {
     hydroOverlays.push(() => drawMgScene(scene, st, view, w, h));
   if (scene.section === "osc")
     hydroOverlays.push(() => drawOscScene(scene, st, view, w, h));
+  if (scene.section === "opt")
+    hydroOverlays.push(() => drawOptScene(scene, st, view, w, h));
 
   // ---------- Статика: «мебель» сцены (за телами) ----------
   // Криволинейные дорожки (три вида равновесия): параболы + штриховка
@@ -5680,7 +5682,15 @@ function drawElXY(scene, xArr, yArr, theory, xl, yl, tLbl, fillArea,
   ectx.textAlign = "left";
   ectx.fillText(xl, mL + 4 * devicePixelRatio,
                  mT + ph - 4 * devicePixelRatio);
-  ectx.font = `600 ${10.5 * devicePixelRatio}px system-ui`;
+  // заголовок: длинные подписи ужать шрифтом, а не обрезать краем
+  {
+    ectx.font = `600 ${10.5 * devicePixelRatio}px system-ui`;
+    const maxW = w - mL - mR - 14 * devicePixelRatio;
+    const tw = ectx.measureText(tLbl).width;
+    if (tw > maxW)
+      ectx.font = `600 ${Math.max(7.5, 10.5 * maxW / tw)
+                    * devicePixelRatio}px system-ui`;
+  }
   ectx.fillStyle = "rgba(139,150,179,0.95)";
   ectx.fillText(tLbl, mL + 8 * devicePixelRatio,
                 mT + 8 * devicePixelRatio);
@@ -7869,6 +7879,922 @@ function drawOscPanel(scene, w, h) {
 
 
 
+// ---------- Оптика: лучи, щели, решётки, шкала (раздел opt) ----------
+// Всё, что симулируется по конспекту «13. Оптика»: свет и шкала
+// ЭМ-волн (opt_light — бегущая волна с цветом текущей λ, лог-шкала
+// радио → гамма с маркером), опыт Юнга (opt_young — плоская волна,
+// преграда с двумя щелями, кольцевые фронты, экран с полосами и
+// порядками m), дифракционная решётка (opt_grating — лучи порядков
+// d·sin φ = mλ, экран-дуга со спектрами), законы геометрической
+// оптики (opt_geom — падающий/отражённый/преломлённый лучи, дуги
+// углов, полное внутреннее отражение), тонкая линза (opt_lens —
+// построение тремя характерными лучами, предмет/изображение,
+// размерные d и f). Числа — из каналов кадра (С++), отрисовка —
+// в мировых координатах (x 0.3..4.9, y 0.3..3.1).
+
+// Цвет по длине волны 380..780 нм (классическая аппроксимация);
+// вне видимого диапазона — приглушённые края (глаз не видит).
+function optWlColor(lam) {
+  let r = 0, g = 0, b = 0;
+  if (lam < 380) return [120, 120, 235];
+  if (lam > 780) return [235, 120, 120];
+  if (lam < 440) { r = (440 - lam) / 60; b = 1; }
+  else if (lam < 490) { g = (lam - 440) / 50; b = 1; }
+  else if (lam < 510) { g = 1; b = (510 - lam) / 20; }
+  else if (lam < 580) { r = (lam - 510) / 70; g = 1; }
+  else if (lam < 645) { r = 1; g = (645 - lam) / 65; }
+  else r = 1;
+  let f = 1;
+  if (lam < 420) f = 0.4 + 0.6 * (lam - 380) / 40;
+  else if (lam > 700) f = 0.4 + 0.6 * (780 - lam) / 80;
+  const c = v => Math.round(255 * Math.max(0, Math.min(1, v)) * f);
+  return [c(r), c(g), c(b)];
+}
+const optWlCss = (lam, a) => {
+  const q = optWlColor(lam);
+  return `rgba(${q[0]},${q[1]},${q[2]},${a === undefined ? 1 : a})`;
+};
+// Диапазон шкалы ЭМ-волн по lg(λ, м) → название.
+function optBandName(lgLam) {
+  if (lgLam > -3.1) return "радиоволны";
+  if (lgLam > -6.12) return "инфракрасное";
+  if (lgLam > -6.4) return "видимый свет";
+  if (lgLam > -8) return "ультрафиолетовое";
+  if (lgLam > -12) return "рентгеновское";
+  return "гамма-излучение";
+}
+// λ (нм) в удобные единицы: мм/мкм/нм/пм/фм.
+function optFmtNm(v) {
+  if (v >= 1e6) return (v / 1e6).toFixed(2) + " мм";
+  if (v >= 1e3) return (v / 1e3).toFixed(2) + " мкм";
+  if (v >= 1) return v.toFixed(0) + " нм";
+  if (v >= 1e-3) return (v * 1e3).toFixed(1) + " пм";
+  return (v * 1e6).toFixed(1) + " фм";
+}
+function optFmtThz(v) {
+  if (v >= 1e6) return (v / 1e6).toExponential(1) + " ЭГц";
+  if (v >= 1e3) return (v / 1e3).toFixed(1) + " ПГц";
+  if (v >= 1) return v.toFixed(1) + " ТГц";
+  return (v * 1e3).toFixed(0) + " ГГц";
+}
+
+function drawOptScene(scene, st, view, w, h) {
+  const hud = (scene.hydro && scene.hydro.hud) || scene.hud || {};
+  const P = (x, y) => project([x, y], view, w, h);
+  const t = st.t;
+  const idx = Math.min(scene.frames.length - 1, Math.round(state.frame));
+  const fv = (scene.frameVals && scene.frameVals[idx]) || [];
+  const val = i => +fv[i] || 0;
+  const dp = devicePixelRatio;
+  const pw = Math.abs(P(1, 0)[0] - P(0, 0)[0]);   // пикселей на мир
+
+  // ---- примитивы (как в drawOscScene) ----
+  const arrow = (x0, y0, x1, y1, col, lw) => {
+    const a = P(x0, y0), b = P(x1, y1);
+    const L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (L < 8 * dp) return;
+    const ang = Math.atan2(b[1] - a[1], b[0] - a[0]);
+    ctx.strokeStyle = col;
+    ctx.fillStyle = col;
+    ctx.lineWidth = lw || 2.6 * dp;
+    ctx.beginPath();
+    ctx.moveTo(a[0], a[1]);
+    ctx.lineTo(b[0] - 9 * dp * Math.cos(ang),
+               b[1] - 9 * dp * Math.sin(ang));
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(b[0], b[1]);
+    ctx.lineTo(b[0] - 11 * dp * Math.cos(ang - 0.44),
+               b[1] - 11 * dp * Math.sin(ang - 0.44));
+    ctx.lineTo(b[0] - 11 * dp * Math.cos(ang + 0.44),
+               b[1] - 11 * dp * Math.sin(ang + 0.44));
+    ctx.closePath();
+    ctx.fill();
+  };
+  const dimH = (x0, x1, y, txt, col) => {
+    const a = P(x0, y), b = P(x1, y);
+    ctx.strokeStyle = col || "#8b96b3";
+    ctx.lineWidth = 1.3 * dp;
+    ctx.beginPath();
+    ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]);
+    for (const p of [a, b]) {
+      ctx.moveTo(p[0], p[1] - 5 * dp);
+      ctx.lineTo(p[0], p[1] + 5 * dp);
+    }
+    ctx.stroke();
+    placeLabel(txt, col || "#8b96b3", (a[0] + b[0]) / 2,
+               a[1] - 10 * dp, 0, -1, 11);
+  };
+  // вертикальная размерная линия (d между щелями Юнга)
+  const dimV = (y0, y1, x, txt, col) => {
+    const a = P(x, y0), b = P(x, y1);
+    ctx.strokeStyle = col || "#8b96b3";
+    ctx.lineWidth = 1.3 * dp;
+    ctx.beginPath();
+    ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]);
+    for (const p of [a, b]) {
+      ctx.moveTo(p[0] - 5 * dp, p[1]);
+      ctx.lineTo(p[0] + 5 * dp, p[1]);
+    }
+    ctx.stroke();
+    placeLabel(txt, col || "#8b96b3", a[0] - 8 * dp,
+               (a[1] + b[1]) / 2, 1, -1, 11);
+  };
+  const cap = txt => placeLabel(txt, "#8b96b3",
+    P(2.6, 3.06)[0], P(2.6, 3.06)[1], 0, -1, 11.5);
+
+  // ============ opt_light: бегущая волна + шкала ЭМ-волн ============
+  if (scene.id === "opt_light") {
+    const full = Math.round(hud.phase || 0) === 1;
+    const lam = val(0);            // нм
+    const nu = val(1);             // ТГц
+    const visible = lam >= 380 && lam <= 780;
+    const col = visible ? optWlCss(lam) : "rgba(139,150,179,0.9)";
+    // длина волны на канве: видимый 780→0.95 / 380→0.44;
+    // вся шкала: lg λ −3..−14 → 1.15..0.14
+    const lamW = full
+      ? 0.14 + (1.15 - 0.14) * (val(3) + 14) / 11
+      : 0.44 + (0.95 - 0.44) * (lam - 400) / 360;
+    const yc = 1.45, x0 = 0.55, x1 = 4.65, A = 0.52;
+    const om = 2 * Math.PI * 0.9;
+    const yOf = xx => yc + A * Math.sin(om * t - 2 * Math.PI * (xx - x0) / lamW);
+    // ось бега
+    arrow(x0, yc, x1 + 0.02, yc, "rgba(139,150,179,0.45)", 1.6);
+    // бегущая волна
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 2.8 * dp;
+    // адаптивная дискретизация: при малых λ (рентген, гамма) волна с
+    // фиксированными 130 точками становилась УГЛОВАТОЙ — берём ≥26
+    // точек на период, но не меньше 200
+    const nS = Math.max(200, Math.ceil(26 * (x1 - x0) / lamW));
+    ctx.beginPath();
+    for (let q = 0; q <= nS; q++) {
+      const xx = x0 + (x1 - x0) * q / nS;
+      const p = P(xx, yOf(xx));
+      q ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]);
+    }
+    ctx.stroke();
+    // размерная линия λ — между двумя соседними ГРЕБНЯМИ волны
+    {
+      const ph0 = om * t / (2 * Math.PI);   // фаза в длинах волны
+      for (let k = -6; k <= 12; k++) {
+        const xa = x0 + (ph0 - 0.25 - k) * lamW;
+        const xb = xa + lamW;
+        if (xa >= x0 + 0.12 && xb <= x1 - 0.04 && xb - xa > 0.13) {
+          dimH(xa, xb, yc + A + 0.32, "λ", "#ffd166");
+          break;
+        }
+      }
+    }
+    // значения: λ, ν, T (+ имя диапазона на полной шкале)
+    placeLabel(`λ = ${optFmtNm(lam)} · ν = c/λ = ${optFmtThz(nu)}`,
+               visible ? col : "#e8f1ff",
+               P(0.62, 2.72)[0], P(0.62, 2.72)[1], 0, -1, 12.5);
+    const Tf = val(2);   // фс: адаптивная точность (в рентгене 0.003 фс)
+    placeLabel(`T = 1/ν = ${Tf >= 100 ? Tf.toFixed(0)
+               : Tf >= 1 ? Tf.toFixed(2) : Tf.toFixed(4)} фс`,
+               "#8b96b3", P(4.58, 2.72)[0], P(4.58, 2.72)[1], 0, -1, 11);
+    if (full)
+      placeLabel(optBandName(val(3)), "#e8f1ff",
+                 P(2.6, 2.42)[0], P(2.6, 2.42)[1], 0, -1, 13.5);
+    // цветовая полоса видимого диапазона (подсцена «видимый свет»)
+    if (!full) {
+      const sy = 0.72, xL = 0.55, xR = 4.65;
+      for (let q = 0; q < 64; q++) {
+        const la = 760 - q / 63 * 360;
+        ctx.fillStyle = optWlCss(la, 0.75);
+        const pa = P(xL + (xR - xL) * q / 64, sy);
+        const pb = P(xL + (xR - xL) * (q + 1) / 64, sy + 0.14);
+        ctx.fillRect(pa[0], pb[1], pb[0] - pa[0] + 1, pa[1] - pb[1]);
+      }
+      // подпись полоски — крупнее (13.5px): зазор полоска↔ось ЭМ-шкалы
+      // ровно под неё
+      ctx.font = `600 ${13.5 * dp}px system-ui`;
+      ctx.fillStyle = "#8b96b3";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText("видимый: 400 нм (фиолетовый) ← λ → 760 нм (красный)",
+                   P(2.6, sy - 0.10)[0], P(2.6, sy - 0.10)[1]);
+      const mx = xL + (xR - xL) * (760 - lam) / 360;
+      const mp = P(mx, sy + 0.07);
+      ctx.fillStyle = "#e8f1ff";
+      ctx.beginPath();
+      ctx.moveTo(mp[0], mp[1] - 11 * dp);
+      ctx.lineTo(mp[0] - 4.5 * dp, mp[1] - 3 * dp);
+      ctx.lineTo(mp[0] + 4.5 * dp, mp[1] - 3 * dp);
+      ctx.closePath();
+      ctx.fill();
+    }
+    // лог-шкала ЭМ-волн: 12 декад (λ от 10² м до 10⁻¹⁴ м)
+    {
+      const axY = 0.34, xL = 0.55, xR = 4.65;
+      const lgMin = -14.5, lgMax = -2.5;
+      const Xat = lg => xL + (xR - xL) * (lg - lgMin) / (lgMax - lgMin);
+      const bands = [[-2.5, -3, "радио"], [-3, -6.12, "ИК"],
+                     [-6.4, -8, "УФ"], [-8, -12, "рентген"],
+                     [-12, -14.5, "гамма"]];
+      // подписи диапазонов — ВНУТРИ полос (ужаты шрифтом, чтобы не
+      // вылезали), границы полос — вертикальными линиями; видимая
+      // радужная полоска между ИК и УФ ограничена с двух сторон
+      for (const [a0, a1, nm] of bands) {
+        const pa = P(Xat(a0), axY), pb = P(Xat(a1), axY + 0.2);
+        ctx.fillStyle = "rgba(90,168,232,0.08)";
+        ctx.fillRect(pa[0], pb[1], pb[0] - pa[0], pa[1] - pb[1]);
+        if (nm) {
+          let fs = 13;      // крупнее (было 10)
+          ctx.font = `600 ${fs * dp}px system-ui`;
+          const bw = pb[0] - pa[0] - 6 * dp;
+          while (fs > 8 && ctx.measureText(nm).width > bw) {
+            fs -= 0.5;
+            ctx.font = `600 ${fs * dp}px system-ui`;
+          }
+          ctx.fillStyle = "#8b96b3";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(nm, (pa[0] + pb[0]) / 2, (pa[1] + pb[1]) / 2);
+        }
+      }
+      for (const lg of [-3, -6.12, -6.4, -8, -12]) {
+        const pb0 = P(Xat(lg), axY), pb1 = P(Xat(lg), axY + 0.2);
+        ctx.strokeStyle = "rgba(82,104,160,0.55)";
+        ctx.lineWidth = 1 * dp;
+        ctx.beginPath();
+        ctx.moveTo(pb0[0], pb0[1]); ctx.lineTo(pb1[0], pb1[1]);
+        ctx.stroke();
+      }
+      for (let q = 0; q < 20; q++) {       // видимый — радужная вставка
+        const la = 760 - q * 18;
+        const pa = P(Xat(Math.log10(la * 1e-9)), axY);
+        const pb = P(Xat(Math.log10((la - 18) * 1e-9)), axY + 0.2);
+        ctx.fillStyle = optWlCss(la, 0.9);
+        ctx.fillRect(pa[0], pb[1], pb[0] - pa[0] + 1, pa[1] - pb[1]);
+      }
+      ctx.strokeStyle = "#5268a0";
+      ctx.lineWidth = 1.6 * dp;
+      const p0 = P(Xat(lgMin), axY + 0.2), p1 = P(Xat(lgMax), axY + 0.2);
+      ctx.beginPath();
+      ctx.moveTo(p0[0], p0[1]); ctx.lineTo(p1[0], p1[1]); ctx.stroke();
+      const lg = full ? val(3) : Math.log10(lam * 1e-9);
+      const mp = P(Xat(lg), axY + 0.2);   // маркер текущей λ
+      ctx.fillStyle = visible ? col : "#e8f1ff";
+      ctx.beginPath();
+      ctx.moveTo(mp[0], mp[1]);
+      ctx.lineTo(mp[0] - 4.5 * dp, mp[1] + 9 * dp);
+      ctx.lineTo(mp[0] + 4.5 * dp, mp[1] + 9 * dp);
+      ctx.closePath();
+      ctx.fill();
+      // заголовок шкалы — ПОД полосами (раньше висел НАД ними и
+      // наезжал на подписи диапазонов), крупнее (14px)
+      ctx.font = `600 ${14 * dp}px system-ui`;
+      ctx.fillStyle = "#5268a0";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText("шкала ЭМ-волн (λ логарифмически: 10² м … 10 фм)",
+                   P(2.6, 0.25)[0], P(2.6, 0.25)[1]);
+    }
+    cap(full
+        ? "радио → ИК → видимый → УФ → рентген → гамма: одна природа, разные λ (ν = c/λ)"
+        : "цвет задаёт λ: белый свет — смесь 400–760 нм; фиолетовый «чаще» красного");
+    return;
+  }
+
+  // ============ opt_young: опыт Юнга — две щели, полосы ============
+  if (scene.id === "opt_young") {
+    const white = Math.round(hud.phase || 0) === 1;
+    const lam = hud.lam || 550, lamR = hud.lam2 || 680;
+    const dx = hud.dx || 4.95, xmax = hud.xmax || 15.84;
+    const dW = 0.11 + (hud.d - 0.1) / 0.4 * 0.44;   // d на канве
+    const bx = 1.35, sx = 4.35, yC = 1.7, sw = 0.2;
+    const lamW = Math.max(0.1, 0.17 * lam / 550);   // фронты на канве
+    // плоская волна слева: бегущие вертикальные штрихи + стрелка
+    {
+      const step = 0.34;
+      for (let q = 0; q < 6; q++) {
+        const xx = 0.42 + q * step;
+        const ph = (((t * 0.8 - xx / step) % 1) + 1) % 1;
+        const a = P(xx, yC - 1.0), b = P(xx, yC + 1.0);
+        ctx.strokeStyle = optWlCss(lam, 0.14 + 0.22 * Math.max(0, ph));
+        ctx.lineWidth = 1.6 * dp;
+        ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]);
+        ctx.stroke();
+      }
+      arrow(0.42, yC + 1.28, 1.05, yC + 1.28, "#8b96b3", 2);
+      placeLabel("плоская волна", "#8b96b3",
+                 P(0.73, yC + 1.46)[0], P(0.73, yC + 1.46)[1], 0, -1, 10.5);
+    }
+    // преграда с двумя щелями (непрозрачная — штриховка слева)
+    {
+      ctx.strokeStyle = "#5268a0";
+      ctx.lineWidth = 4 * dp;
+      const y1 = yC - dW / 2 - 0.05, y2 = yC + dW / 2 + 0.05;
+      for (const [ya, yb] of [[0.55, y1], [y2, 2.95]]) {
+        const a = P(bx, ya), b = P(bx, yb);
+        ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]);
+        ctx.stroke();
+        // штрихи влево (непрозрачность)
+        ctx.strokeStyle = "rgba(82,104,160,0.5)";
+        ctx.lineWidth = 1 * dp;
+        const nH = Math.max(2, Math.floor((yb - ya) * pw / (9 * dp)));
+        for (let q = 0; q <= nH; q++) {
+          const yy = ya + (yb - ya) * q / nH;
+          const pp = P(bx - 0.035, yy);
+          ctx.beginPath();
+          ctx.moveTo(pp[0], pp[1]);
+          ctx.lineTo(pp[0] - 5 * dp, pp[1] - 7 * dp);
+          ctx.stroke();
+        }
+        ctx.strokeStyle = "#5268a0";
+        ctx.lineWidth = 4 * dp;
+      }
+      dimV(yC - dW / 2, yC + dW / 2, bx - 0.22,
+           `d = ${hud.d.toFixed(2)} мм`, "#ffd166");
+      placeLabel("2 щели", "#5268a0", P(bx, 3.0)[0], P(bx, 3.0)[1],
+                 0, -1, 10.5);
+    }
+    // кольцевые фронты от обеих щелей (гребни бегут вправо)
+    {
+      const fr = (t * 0.8) % 1;
+      ctx.lineWidth = 1.4 * dp;
+      for (const sgn of [-1, 1]) {
+        const cy = yC + sgn * dW / 2;
+        const c = P(bx, cy);
+        for (let k = 1; k <= 9; k++) {
+          const r = (k - 1 + fr) * lamW;
+          if (r < 0.06 || r > 2.95) continue;
+          ctx.strokeStyle = optWlCss(lam, 0.55 * Math.exp(-r / 1.7));
+          ctx.beginPath();
+          ctx.arc(c[0], c[1], r * pw, -Math.PI / 2.3, Math.PI / 2.3);
+          ctx.stroke();
+        }
+      }
+    }
+    // экран: полосы интенсивности I(x) (белый — сумма двух λ)
+    {
+      const pL = P(sx, 0.5), pR = P(sx + sw, 2.95);
+      ctx.fillStyle = "#0d1322";
+      ctx.fillRect(pL[0], pR[1], pR[0] - pL[0], pL[1] - pR[1]);
+      const dmm = hud.d || 0.2, l = hud.l || 1.8;
+      const rows = 110;
+      for (let q = 0; q < rows; q++) {
+        const yy = 0.52 + (2.93 - 0.52) * q / (rows - 1);
+        const xmm = (yy - yC) / 1.2 * xmax;
+        const Iof = la => {
+          const dl = dmm * xmm / l * 1e6;         // нм
+          return Math.cos(Math.PI * dl / la) ** 2;
+        };
+        let rC, gC, bC;
+        if (white) {
+          const v = optWlColor(lam), rd = optWlColor(lamR);
+          const Iv = Iof(lam), Ir = Iof(lamR);
+          rC = Math.round(18 + v[0] * Iv + rd[0] * Ir);
+          gC = Math.round(20 + v[1] * Iv + rd[1] * Ir);
+          bC = Math.round(28 + v[2] * Iv + rd[2] * Ir);
+        } else {
+          const I = Iof(lam), c = optWlColor(lam);
+          rC = Math.round(16 + c[0] * I);
+          gC = Math.round(18 + c[1] * I);
+          bC = Math.round(26 + c[2] * I);
+        }
+        const pa = P(sx, yy), pb = P(sx + sw, yy + 0.03);
+        ctx.fillStyle = `rgb(${rC},${gC},${bC})`;
+        ctx.fillRect(pa[0], pb[1], pb[0] - pa[0] + 1, pa[1] - pb[1]);
+      }
+      ctx.strokeStyle = "#5268a0";
+      ctx.lineWidth = 1.6 * dp;
+      ctx.strokeRect(pL[0], pR[1], pR[0] - pL[0], pL[1] - pR[1]);
+      placeLabel("экран", "#8b96b3", P(sx + sw / 2, 3.02)[0],
+                 P(sx + sw / 2, 3.02)[1], 0, -1, 10.5);
+      // подписи порядков m у максимумов
+      ctx.font = `${10.5 * dp}px system-ui`;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      for (let m = -3; m <= 3; m++) {
+        const ym = yC + m * dx / xmax * 1.2;
+        if (ym < 0.74 || ym > 2.76) continue;
+        const pp = P(sx + sw + 0.07, ym);
+        ctx.fillStyle = m === 0 ? "#e8f1ff" : "#8b96b3";
+        ctx.fillText(m === 0 ? "m = 0" : (m > 0 ? "+" : "") + m,
+                     pp[0], pp[1]);
+      }
+    }
+    dimH(bx, sx, 0.42, `ℓ = ${hud.l.toFixed(1)} м`);
+    // зонд: текущая точка x на экране (из каналов кадра)
+    {
+      const x = val(0), I = val(2);
+      const yy = yC + x / xmax * 1.2;
+      const zp = P(sx, yy);
+      ctx.fillStyle = "#7ce38b";
+      ctx.beginPath();
+      ctx.arc(zp[0] - 6 * dp, zp[1], 3.6 * dp, 0, Math.PI * 2);
+      ctx.fill();
+      placeLabel(`зонд: x = ${x.toFixed(1)} мм · Δ = ${val(1).toFixed(0)} нм · I = ${I.toFixed(2)}`,
+                 "#7ce38b", P(sx - 0.1, 0.22)[0],
+                 P(sx - 0.1, 0.22)[1], 0, -1, 11);
+    }
+    cap(white
+        ? "белый: m = 0 — белая полоса, дальше цветные (у красного шире) — картина размывается"
+        : "Δ = d·x/ℓ: светлые полосы при Δ = mλ, тёмные при Δ = (2m−1)·λ/2");
+    return;
+  }
+
+  // ============ opt_grating: решётка d·sin φ = mλ ============
+  if (scene.id === "opt_grating") {
+    const white = Math.round(hud.phase || 0) === 1;
+    const lam = hud.lam || 550, d = hud.d || 4;
+    const mmax = Math.round(hud.mmax || 7);
+    const gx = 1.55, gy = 1.7, R = 2.5;
+    // падающий пучок: три стрелки к решётке
+    for (const dy of [-0.5, 0, 0.5])
+      arrow(0.5, gy + dy, gx - 0.07, gy + dy, optWlCss(lam, 0.8), 2.4);
+    placeLabel("свет", "#8b96b3", P(0.62, gy - 0.98)[0],
+               P(0.62, gy - 0.98)[1], 0, -1, 10.5);
+    // решётка: вертикальная стена с N щелями (зазоры)
+    {
+      const N = Math.round(hud.N || 8);
+      ctx.strokeStyle = "#5268a0";
+      ctx.lineWidth = 3.4 * dp;
+      const y0 = 0.55, y1 = 2.9, gap = (y1 - y0) / (N * 2 + 1);
+      let yy = y0, seg = 0;
+      while (yy < y1) {
+        if (seg % 2 === 0) {
+          const a = P(gx, yy), b = P(gx, Math.min(yy + gap, y1));
+          ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]);
+          ctx.stroke();
+        }
+        yy += gap;
+        seg++;
+      }
+      placeLabel(`решётка: d = ${d.toFixed(1)} мкм, N = ${N}`,
+                 "#5268a0", P(gx, 3.02)[0], P(gx, 3.02)[1], 0, -1, 11);
+    }
+    // экран-дуга + лучи порядков m
+    {
+      const c = P(gx, gy);
+      const rPx = R * pw;
+      ctx.strokeStyle = "rgba(90,168,232,0.4)";
+      ctx.lineWidth = 1.8 * dp;
+      ctx.beginPath();
+      ctx.arc(c[0], c[1], rPx, -Math.PI * 0.42, Math.PI * 0.42);
+      ctx.stroke();
+      placeLabel("экран", "#8b96b3",
+                 P(gx + R * Math.cos(0.35 * Math.PI),
+                   gy + R * Math.sin(0.35 * Math.PI) + 0.26)[0],
+                 P(gx + R * Math.cos(0.35 * Math.PI),
+                   gy + R * Math.sin(0.35 * Math.PI) + 0.26)[1],
+                 0, -1, 10);
+      for (let m = -mmax; m <= mmax; m++) {
+        const sp = m * lam / 1000 / d;      // sin φ = mλ/d
+        if (Math.abs(sp) > 0.985) continue;
+        const phi = Math.asin(sp);
+        const col = m === 0 ? "#e8f1ff" : optWlCss(lam, 0.95);
+        arrow(gx + 0.04, gy, gx + R * Math.cos(phi),
+              gy - R * Math.sin(phi), col, m === 0 ? 2.6 : 2);
+        // пятно на дуге: белый — мини-спектр от φ(440) до φ(680)
+        const spot = (la, colr) => {
+          const pm = m * la / 1000 / d;
+          if (Math.abs(pm) > 0.985) return;
+          const fm = Math.asin(pm);
+          const sp2 = P(gx + R * Math.cos(fm), gy - R * Math.sin(fm));
+          ctx.fillStyle = colr;
+          ctx.beginPath();
+          ctx.arc(sp2[0], sp2[1], 5 * dp, 0, Math.PI * 2);
+          ctx.fill();
+        };
+        if (white && m !== 0) {
+          for (let q = 0; q < 7; q++)
+            spot(440 + q * 40, optWlCss(440 + q * 40, 0.95));
+        } else spot(lam, col);
+        if (Math.abs(m) > 4) continue;   // дальние порядки у края дуги
+        const lp = P(gx + (R + 0.26) * Math.cos(phi),
+                     gy - (R + 0.26) * Math.sin(phi));
+        ctx.fillStyle = "#8b96b3";
+        ctx.font = `${11 * dp}px system-ui`;
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        ctx.fillText((m > 0 ? "+" : "") + m, lp[0], lp[1]);
+      }
+      // текущая точка скана (sin φ — канал 0)
+      {
+        const sp = val(0);
+        if (Math.abs(sp) <= 1) {
+          const fp = Math.asin(sp);
+          const pp = P(gx + R * Math.cos(fp), gy - R * Math.sin(fp));
+          ctx.fillStyle = "#7ce38b";
+          ctx.beginPath();
+          ctx.arc(pp[0], pp[1], 4.2 * dp, 0, Math.PI * 2);
+          ctx.fill();
+          placeLabel(`зонд: sin φ = ${sp.toFixed(3)} · φ = ${val(1).toFixed(1)}° · I = ${val(2).toFixed(2)}`,
+                     "#7ce38b", P(0.6, 0.42)[0],
+                     P(0.6, 0.42)[1], 0, -1, 11);
+        }
+      }
+    }
+    placeLabel(`d·sin φ = mλ → sin φ_m = m·${(lam / 1000).toFixed(3)}/${d.toFixed(1)}`,
+               "#e8f1ff", P(0.62, 3.02)[0], P(0.62, 3.02)[1], 0, -1, 11.5);
+    cap(white
+        ? "белый свет: каждый порядок — спектр (фиолет ближе к центру), m = 0 — белый"
+        : "главные максимумы d·sin φ = mλ; между ними почти темно — N щелей гасятся");
+    return;
+  }
+
+  // ============ opt_geom: отражение, Снелл, ПВО ============
+  if (scene.id === "opt_geom") {
+    const ph = Math.round(hud.phase || 0);
+    const n1 = hud.n1 || 1, n2 = hud.n2 || 1.33;
+    const apr = hud.apr || 0;
+    const aDeg = val(0), bDeg = val(1), sinB = val(3);
+    const itf = 1.7, cx = 2.6, L = 1.35;
+    const a = aDeg * Math.PI / 180, b = bDeg * Math.PI / 180;
+    const tir = sinB > 1;
+    // среды: верх (1) светлее нижней (2), граница — линия
+    {
+      const pA = P(0.4, itf), pB = P(4.8, itf), pT = P(4.8, 3.1);
+      ctx.fillStyle = "rgba(90,168,232,0.05)";
+      ctx.fillRect(pA[0], pT[1], pB[0] - pA[0], pA[1] - pT[1]);
+      const pD = P(4.8, 0.35);
+      ctx.fillStyle = "rgba(90,168,232,0.13)";
+      ctx.fillRect(pA[0], pA[1], pB[0] - pA[0], pD[1] - pA[1]);
+      ctx.strokeStyle = "#5268a0";
+      ctx.lineWidth = 2.4 * dp;
+      ctx.beginPath(); ctx.moveTo(pA[0], pA[1]);
+      ctx.lineTo(pB[0], pA[1]); ctx.stroke();
+      ctx.strokeStyle = "rgba(139,150,179,0.6)";   // нормаль — пунктир
+      ctx.lineWidth = 1.4 * dp;
+      ctx.setLineDash([6 * dp, 5 * dp]);
+      const pn0 = P(cx, 0.5), pn1 = P(cx, 2.95);
+      ctx.beginPath(); ctx.moveTo(pn0[0], pn0[1]);
+      ctx.lineTo(pn1[0], pn1[1]); ctx.stroke();
+      ctx.setLineDash([]);
+      placeLabel("нормаль", "#8b96b3", P(cx + 0.06, 2.88)[0],
+                 P(cx + 0.06, 2.88)[1], 0, -1, 10);
+    }
+    // дуги углов: канвас-углы через atan2 (Y вниз!)
+    const cP = P(cx, itf);
+    const angCanvas = (dx, dy) => Math.atan2(-(dy), dx);   // мир → канвас
+    const drawArc = (r, a0, a1, col) => {   // a0 < a1 по часовой
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 1.5 * dp;
+      ctx.beginPath();
+      ctx.arc(cP[0], cP[1], r * pw, a0, a1);
+      ctx.stroke();
+    };
+    {
+      const aNorm = angCanvas(0, 1);                    // −π/2 (вверх)
+      const aRefl = angCanvas(Math.sin(a), Math.cos(a));
+      const aInc = angCanvas(-Math.sin(a), Math.cos(a));
+      drawArc(0.5, aInc, aNorm, "#ffd166");             // α — слева
+      drawArc(0.72, aNorm, aRefl, "rgba(255,209,102,0.8)"); // α′ — справа
+      const mid = (a0, a1) => P(cx, itf);                 // подписи ниже
+      placeLabel(`α = ${aDeg.toFixed(1)}°`, "#ffd166",
+                 cP[0] + 0.42 * pw * Math.cos((aInc + aNorm) / 2),
+                 cP[1] + 0.42 * pw * Math.sin((aInc + aNorm) / 2) - 12 * dp,
+                 0, -1, 11);
+      placeLabel("α′ = α", "rgba(255,209,102,0.8)",
+                 cP[0] + 0.6 * pw * Math.cos((aNorm + aRefl) / 2) + 6 * dp,
+                 cP[1] + 0.6 * pw * Math.sin((aNorm + aRefl) / 2) - 12 * dp,
+                 0, -1, 10.5);
+      if (!tir) {
+        const aNormD = angCanvas(0, -1);                // +π/2 (вниз)
+        const aRefr = angCanvas(Math.sin(b), -Math.cos(b));
+        drawArc(0.5, aNormD, aRefr, "#5aa8e8");        // β — справа внизу
+        placeLabel(`β = ${bDeg.toFixed(1)}°`, "#5aa8e8",
+                   cP[0] + 0.6 * pw * Math.cos((aNormD + aRefr) / 2) + 4 * dp,
+                   cP[1] + 0.6 * pw * Math.sin((aNormD + aRefr) / 2) + 12 * dp,
+                   0, -1, 11);
+      }
+    }
+    // лучи: падающий (жёлтый), отражённый (при ПВО — красный жирный),
+    // преломлённый (голубой) — со стрелками на середине
+    {
+      const inc0 = P(cx - L * Math.sin(a), itf + L * Math.cos(a));
+      const inc1 = cP;
+      ctx.strokeStyle = "#ffd166";
+      ctx.lineWidth = 2.6 * dp;
+      ctx.beginPath(); ctx.moveTo(inc0[0], inc0[1]);
+      ctx.lineTo(inc1[0], inc1[1]); ctx.stroke();
+      arrow(cx - L * Math.sin(a) * 0.7, itf + L * Math.cos(a) * 0.7,
+            cx - L * Math.sin(a) * 0.42, itf + L * Math.cos(a) * 0.42,
+            "#ffd166", 2.2);
+      const refl = tir ? "#ff7b72" : "rgba(255,209,102,0.45)";
+      const rf1 = P(cx + L * Math.sin(a), itf + L * Math.cos(a));
+      ctx.strokeStyle = refl;
+      ctx.lineWidth = tir ? 2.8 * dp : 1.8 * dp;
+      ctx.beginPath(); ctx.moveTo(cP[0], cP[1]);
+      ctx.lineTo(rf1[0], rf1[1]); ctx.stroke();
+      if (tir)
+        arrow(cx + L * Math.sin(a) * 0.42, itf + L * Math.cos(a) * 0.42,
+              cx + L * Math.sin(a) * 0.7, itf + L * Math.cos(a) * 0.7,
+              "#ff7b72", 2.2);
+      if (!tir) {
+        const pr1 = P(cx + L * Math.sin(b), itf - L * Math.cos(b));
+        ctx.strokeStyle = "#5aa8e8";
+        ctx.lineWidth = 2.6 * dp;
+        ctx.beginPath(); ctx.moveTo(cP[0], cP[1]);
+        ctx.lineTo(pr1[0], pr1[1]); ctx.stroke();
+        arrow(cx + L * Math.sin(b) * 0.4, itf - L * Math.cos(b) * 0.4,
+              cx + L * Math.sin(b) * 0.68, itf - L * Math.cos(b) * 0.68,
+              "#5aa8e8", 2.2);
+      }
+    }
+    // ПВО: подпись + пунктир предельного луча α_пр
+    if (tir) {
+      placeLabel(`sin β = ${sinB.toFixed(2)} > 1 — решения нет`,
+                 "#ff7b72", P(cx + 1.28, itf - 0.52)[0],
+                 P(cx + 1.28, itf - 0.52)[1], 0, -1, 12);
+      placeLabel("ПОЛНОЕ ВНУТРЕННЕЕ ОТРАЖЕНИЕ", "#ff7b72",
+                 P(cx, 0.6)[0], P(cx, 0.6)[1], 0, -1, 13);
+      const pr = apr * Math.PI / 180;
+      ctx.strokeStyle = "rgba(255,123,114,0.55)";
+      ctx.lineWidth = 1.5 * dp;
+      ctx.setLineDash([5 * dp, 4 * dp]);
+      const q1 = P(cx + L * Math.sin(pr), itf - L * Math.cos(pr));
+      ctx.beginPath(); ctx.moveTo(cP[0], cP[1]);
+      ctx.lineTo(q1[0], q1[1]); ctx.stroke();
+      ctx.setLineDash([]);
+      placeLabel(`α_пр = ${apr.toFixed(1)}°`, "#ff7b72",
+                 q1[0] + 6 * dp, q1[1], 0, -1, 11);
+    }
+    // подписи сред и закона
+    placeLabel(`среда 1: ${ph === 2 ? "вода" : "воздух"}, n₁ = ${n1.toFixed(2)}`,
+               "#8b96b3", P(0.6, 2.92)[0], P(0.6, 2.92)[1], 0, -1, 11.5);
+    placeLabel(`среда 2: ${ph === 0 ? "вода" : ph === 1 ? "стекло" : "воздух"}, n₂ = ${n2.toFixed(2)}`,
+               "#8b96b3", P(0.6, 0.44)[0], P(0.6, 0.44)[1], 0, -1, 11.5);
+    placeLabel(`sin α/sin β = n₂/n₁ = ${(n2 / n1).toFixed(2)}`,
+               "#e8f1ff", P(4.55, 2.92)[0], P(4.55, 2.92)[1], 0, -1, 11.5);
+    cap(tir
+        ? "за α_пр луч не выходит из плотной среды — отражается как от зеркала"
+        : "в более плотной среде луч прижимается к нормали; α′ = α всегда");
+    return;
+  }
+
+  // ============ opt_lens: тонкая линза — три луча ============
+  if (scene.id === "opt_lens") {
+    const phL = Math.round(hud.phase || 0);
+    const convex = phL <= 1;        // подсцены 0/1 — собирающая
+    const F = hud.Fsgn || 0.9;      // со знаком (+ собирающая)
+    const d = val(0), f = val(1), G = val(2);
+    const k = 0.55;                 // мир/метр: d до 3.6 м — влезает
+    const lx = 2.6, ax = 1.7;
+    const hW = 0.45;
+    const ox = lx - d * k;          // предмет
+    const ix = lx + f * k;          // изображение (f < 0 — слева)
+    let imH = -G * hW;              // Γ > 0 — перевёрнутое (вниз)
+    const imClamped = Math.abs(imH) > 1.32;
+    if (Math.abs(imH) > 1.32) imH = imH > 0 ? 1.32 : -1.32;
+    // главная оптическая ось
+    ctx.strokeStyle = "rgba(139,150,179,0.5)";
+    ctx.lineWidth = 1.2 * dp;
+    ctx.setLineDash([2 * dp, 5 * dp]);
+    {
+      const p0 = P(0.4, ax), p1 = P(4.8, ax);
+      ctx.beginPath(); ctx.moveTo(p0[0], p0[1]);
+      ctx.lineTo(p1[0], p1[1]); ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    // линза: двойная стрелка (собирающая — наконечники наружу)
+    {
+      const half = 0.62;
+      const top = P(lx, ax + half), bot = P(lx, ax - half);
+      ctx.strokeStyle = "#5aa8e8";
+      ctx.lineWidth = 3 * dp;
+      ctx.beginPath(); ctx.moveTo(top[0], top[1]);
+      ctx.lineTo(bot[0], bot[1]); ctx.stroke();
+      const aw = 7 * dp;
+      for (const [pt, up] of [[top, convex], [bot, !convex]]) {
+        ctx.fillStyle = "#5aa8e8";
+        ctx.beginPath();
+        ctx.moveTo(pt[0], pt[1]);
+        ctx.lineTo(pt[0] - aw, pt[1] + (up ? 1.6 : -1.6) * aw);
+        ctx.lineTo(pt[0] + aw, pt[1] + (up ? 1.6 : -1.6) * aw);
+        ctx.closePath(); ctx.fill();
+      }
+      placeLabel(convex ? "собирающая" : "рассеивающая", "#5aa8e8",
+                 P(lx, ax + half + 0.14)[0],
+                 P(lx, ax + half + 0.14)[1], 0, -1, 11);
+      placeLabel("O", "#8b96b3", P(lx + 0.09, ax + 0.13)[0],
+                 P(lx + 0.09, ax + 0.13)[1], 0, -1, 11);
+    }
+    // фокусы F (жёлтые) и 2F (серые) на оси
+    {
+      const mk = (x, txt, main) => {
+        const p = P(x, ax);
+        ctx.fillStyle = main ? "#ffd166" : "#8b96b3";
+        ctx.beginPath();
+        ctx.arc(p[0], p[1], main ? 4 * dp : 2.6 * dp, 0, Math.PI * 2);
+        ctx.fill();
+        placeLabel(txt, "#ffd166", p[0], p[1] - 11 * dp, 0, -1,
+                   main ? 11.5 : 10);
+      };
+      mk(lx - Math.abs(F) * k, "F", true);
+      mk(lx + Math.abs(F) * k, "F", true);
+      mk(lx - 2 * Math.abs(F) * k, "2F", false);
+      mk(lx + 2 * Math.abs(F) * k, "2F", false);
+    }
+    // предмет
+    arrow(ox, ax, ox, ax + hW, "#7ce38b", 2.8);
+    placeLabel("предмет", "#7ce38b", P(ox, ax + hW + 0.13)[0],
+               P(ox, ax + hW + 0.13)[1], 0, -1, 11);
+    // луч 1: через оптический центр — НЕ преломляется
+    {
+      const slope = hW / (ox - lx);   // < 0: за линзой уходит вниз
+      const xEnd = Math.min(f > 0 ? ix : 4.8, 4.8);
+      ctx.strokeStyle = "rgba(90,168,232,0.85)";
+      ctx.lineWidth = 1.8 * dp;
+      const p0 = P(ox, ax + hW), p1 = P(xEnd, ax + hW + slope * (xEnd - lx));
+      ctx.beginPath(); ctx.moveTo(p0[0], p0[1]);
+      ctx.lineTo(p1[0], p1[1]); ctx.stroke();
+      if (f < 0) {                    // мнимое: пунктир назад
+        ctx.setLineDash([5 * dp, 4 * dp]);
+        const pv = P(ix, ax + imH);
+        ctx.beginPath(); ctx.moveTo(p0[0], p0[1]);
+        ctx.lineTo(pv[0], pv[1]); ctx.stroke();
+        ctx.setLineDash([]);
+      }
+    }
+    // луч 2: параллельно оси → через фокус (у рассеивающей — от мнимого)
+    {
+      const yAt = ax + hW;
+      const fx = lx + F * k;          // со знаком!
+      const xEnd = Math.min(f > 0 ? ix + 0.25 : 4.8, 4.8);
+      const slope2 = (ax - yAt) / (fx - lx);
+      const yEnd = yAt + slope2 * (xEnd - lx);
+      ctx.strokeStyle = "rgba(255,209,102,0.85)";
+      ctx.lineWidth = 1.8 * dp;
+      const p0 = P(ox, yAt), p1 = P(lx, yAt), p2 = P(xEnd, yEnd);
+      ctx.beginPath(); ctx.moveTo(p0[0], p0[1]);
+      ctx.lineTo(p1[0], p1[1]); ctx.lineTo(p2[0], p2[1]); ctx.stroke();
+      if (f < 0) {                    // мнимое: пунктир назад
+        ctx.setLineDash([5 * dp, 4 * dp]);
+        const pv = P(ix, yAt + slope2 * (ix - lx));
+        ctx.beginPath(); ctx.moveTo(p1[0], p1[1]);
+        ctx.lineTo(pv[0], pv[1]); ctx.stroke();
+        ctx.setLineDash([]);
+      }
+    }
+    // луч 3 (собирающая, d > F): через ближний фокус → параллельно оси
+    if (convex && d > Math.abs(F)) {
+      const fx = lx - Math.abs(F) * k;
+      const slope3 = -hW / (fx - ox);  // от вершины вниз к фокусу
+      const yLens = ax + hW + slope3 * (lx - ox);
+      const xEnd = Math.min(f > 0 ? ix + 0.2 : 4.8, 4.8);
+      ctx.strokeStyle = "rgba(255,123,114,0.75)";
+      ctx.lineWidth = 1.6 * dp;
+      const p0 = P(ox, ax + hW), p1 = P(lx, yLens), p2 = P(xEnd, yLens);
+      ctx.beginPath(); ctx.moveTo(p0[0], p0[1]);
+      ctx.lineTo(p1[0], p1[1]); ctx.lineTo(p2[0], p2[1]); ctx.stroke();
+    }
+    // изображение: сплошное (действ.) / пунктир (мнимое)
+    {
+      if (f < 0) ctx.setLineDash([6 * dp, 4 * dp]);
+      arrow(ix, ax, ix, ax + imH, "#ff9d2e", 2.8);
+      ctx.setLineDash([]);
+      const labY = ax + (imH > 0 ? imH : 0) + 0.14;
+      placeLabel(`${f < 0 ? "мнимое" : "действительное"}${imClamped ? " (уходит в ∞)" : ""}`,
+                 "#ff9d2e", P(ix + 0.14, labY)[0],
+                 P(ix + 0.14, labY)[1], 0, -1, 11);
+    }
+    // размерные d и f
+    dimH(ox, lx, 0.56, `d = ${d.toFixed(2)} м`, "#7ce38b");
+    if (f > 0.02)
+      dimH(lx, ix, 0.56, `f = ${f.toFixed(2)} м`, "#ff9d2e");
+    else if (f < -0.02)
+      dimH(ix, lx, 0.32, `f = ${f.toFixed(2)} м < 0 — мнимое`,
+           "rgba(255,157,46,0.8)");
+    // режим изображения + оптическая сила
+    {
+      const virt = f < 0;
+      const mag = Math.abs(G) > 1;
+      placeLabel(`${virt ? "мнимое" : "действительное"} · ${virt ? "прямое" : "перевёрнутое"} · ${mag ? "увеличенное" : "уменьшенное"} · Γ = ${G.toFixed(2)}`,
+                 "#e8f1ff", P(1.15, 3.0)[0], P(1.15, 3.0)[1], 0, -1, 12);
+      placeLabel(`D = 1/F = ${(1 / F).toFixed(1)} дптр`, "#ffd166",
+                 P(4.58, 3.0)[0], P(4.58, 3.0)[1], 0, -1, 11.5);
+    }
+    cap(phL === 0
+        ? "1/d + 1/f = 1/F; Γ = f/d — лучи: через O; ∥ оси → через F; через F → ∥ оси"
+        : phL === 1
+        ? "лупа: d < F — лучи за линзой расходятся, изображение мнимое (пунктир)"
+        : "1/d + 1/f = −1/|F|; Γ = f/d — всегда мнимое прямое уменьшенное");
+    return;
+  }
+}
+
+// ---------- Оптика: панель графиков (раздел opt) ----------
+// Информативные графики раздела: гипербола ν(λ) и лог-прямая шкалы
+// (opt_light), полосы Юнга I(x) с пунктиром второй λ в белом свете
+// (opt_young), узкие пики решётки I(sin φ) (opt_grating), прямая
+// Снелла sin β(sin α) с обрывом ПВО (opt_geom) и гипербола линзы
+// f(d) с мнимой веткой f < 0 (opt_lens).
+function drawOptPanel(scene, w, h) {
+  const n = scene.frames.length;
+  if (n < 2) return;
+  const hud = (scene.hydro && scene.hydro.hud) || scene.hud || {};
+  const vals = scene.frameVals || [];
+  const ch = i => vals.map(v => (v && v[i] !== undefined) ? v[i] : 0);
+  const kk = Math.min(n - 1, Math.round(state.frame));
+
+  // свет: гипербола ν(λ) (видимый) или лог-прямая (вся шкала)
+  if (scene.id === "opt_light") {
+    const full = Math.round(hud.phase || 0) === 1;
+    if (full) {
+      return drawElXY(scene, ch(3), ch(4),
+        x => Math.log10(2.998e8) - x,
+        "lg λ, м", "lg ν, Гц",
+        "лог-шкала: lg ν = lg c − lg λ — прямая с наклоном −1 на 11 порядков",
+        false, w, h,
+        [["lg λ", ch(3)[kk], "#8b96b3", "м"],
+         ["lg ν", ch(4)[kk], "#5aa8e8", "Гц"]]);
+    }
+    return drawElXY(scene, ch(0), ch(1), x => 2.99792458e5 / x,
+      "λ, нм", "ν, ТГц",
+      "гипербола ν = c/λ: фиолетовый вдвое «чаще» красного",
+      false, w, h,
+      [["λ", ch(0)[kk], "#8b96b3", "нм"],
+       ["ν", ch(1)[kk], "#5aa8e8", "ТГц"],
+       ["T", ch(2)[kk], "#ffd166", "фс"]]);
+  }
+
+  // Юнг: I(x) с полосами; белый — кривая 440 + пунктир 680
+  if (scene.id === "opt_young") {
+    const white = Math.round(hud.phase || 0) === 1;
+    const lamM = hud.lam || 550, lamR = hud.lam2 || 680;
+    const dmm = hud.d || 0.2, l = hud.l || 1.8;
+    const Iof = (x, la) => {
+      const dl = dmm * x / l * 1e6;      // нм
+      return Math.cos(Math.PI * dl / la) ** 2;
+    };
+    return drawElXY(scene, ch(0), ch(2),
+      white ? (x => Iof(x, lamR)) : null,
+      "x, мм", "I (отн.)",
+      white
+        ? "белый: 440 нм (кривая) и 680 (пунктир) — полосы разъезжаются"
+        : "I(x) = cos²(πΔ/λ), Δ = dx/ℓ: светлые Δ = mλ, тёмные (2m−1)λ/2",
+      false, w, h,
+      [["x", ch(0)[kk], "#5aa8e8", "мм"],
+       ["Δ", ch(1)[kk], "#8b96b3", "нм"],
+       ["I", ch(2)[kk], "#ffd166", ""]]);
+  }
+
+  // решётка: узкие пики I(sin φ) = [sin(Nu)/(N·sin u)]²
+  if (scene.id === "opt_grating") {
+    const white = Math.round(hud.phase || 0) === 1;
+    const lamM = hud.lam || 550;
+    const d = hud.d || 4, N = Math.round(hud.N || 8);
+    const Iof = (sp, la) => {
+      const u = Math.PI * d * sp / (la * 1e-3);   // d мкм, λ нм
+      const den = Math.sin(u);
+      if (Math.abs(den) < 1e-9) return 1;
+      const v = Math.sin(N * u) / (N * den);
+      return v * v;
+    };
+    return drawElXY(scene, ch(0), ch(2),
+      sp => Iof(sp, white ? 680 : lamM),
+      "sin φ", "I (отн.)",
+      white
+        ? "белый: 440 (кривая) и 680 (пунктир) — спектры порядков разъезжаются"
+        : `пики при sin φ = ${(lamM / 1000 / d).toFixed(3)}·m: между ними темно (N = ${N})`,
+      false, w, h,
+      [["sin φ", ch(0)[kk], "#5aa8e8", ""],
+       ["φ", ch(1)[kk], "#8b96b3", "°"],
+       ["I", ch(2)[kk], "#ffd166", ""]]);
+  }
+
+  // Снелл: прямая sin β = sin α·n₁/n₂ (ПВО — уход выше 1)
+  if (scene.id === "opt_geom") {
+    const ph = Math.round(hud.phase || 0);
+    const n1 = hud.n1 || 1, n2 = hud.n2 || 1.33;
+    return drawElXY(scene, ch(2), ch(3), x => x * n1 / n2,
+      "sin α", "sin β",
+      ph === 2
+        ? `вода → воздух: за α_пр нужно sin β > 1 — ПВО (кривая выше 1)`
+        : `sin β = sin α/${n2.toFixed(2)} — прямая с наклоном 1/n₂`,
+      false, w, h,
+      [["α", ch(0)[kk], "#ffd166", "°"],
+       ["β", ch(1)[kk], "#5aa8e8", "°"],
+       ["sin β", ch(3)[kk], "#7ce38b", ""]]);
+  }
+
+  // линза: гипербола f(d) с мнимой веткой f < 0
+  if (scene.id === "opt_lens") {
+    const F = hud.Fsgn || 0.9;
+    const phP = Math.round(hud.phase || 0);
+    const fTh = x => {
+      const y = F * x / (x - F);
+      return y > 4 ? 4 : y < -4 ? -4 : y;   // полюс d = F не раздувает ось
+    };
+    return drawElXY(scene, ch(0), ch(1), fTh,
+      "d, м", "f, м",
+      phP === 0
+        ? "правая ветка гиперболы: f > 0 — действительное"
+        : phP === 1
+        ? "лупа: d < F — мнимая ветка (f < 0), |Γ| > 1"
+        : "рассеивающая: всегда мнимое (f < 0)",
+      false, w, h,
+      [["d", ch(0)[kk], "#5aa8e8", "м"],
+       ["f", ch(1)[kk], "#ffd166", "м"],
+       ["Γ", ch(2)[kk], "#ff9d2e", ""]]);
+  }
+}
+
 // ---------- Электрический ток: цепи и приборы (раздел dc) ----------
 // Всё, что симулируется из конспекта «Электрический ток»: сила тока
 // (q = площадь под I(t)), плотность тока (дрейф q₀nv), сопротивление
@@ -9535,6 +10461,14 @@ function graphTitle(scene) {
       osc_trans:    "u₁ и u₂ = U₁·n₂/n₁",
       osc_em:       "E(t) зонда в среде",
     }[scene.id] || "Колебания";
+  if (scene.section === "opt")
+    return {
+      opt_light:   "ν(λ): гипербола ν = c/λ",
+      opt_young:    "I(x): полосы Юнга",
+      opt_grating:  "I(sin φ): пики решётки",
+      opt_geom:     "Снелл: sin β(sin α)",
+      opt_lens:     "f(d): гипербола линзы",
+    }[scene.id] || "Оптика";
   if (scene.section === "work")
     return {
       work_force:         "Работы сил",
@@ -9607,6 +10541,8 @@ function drawEnergy() {
   }
   if (scene.section === "el") {
     drawElPanel(scene, w, h);
+    return;
+  }
   if (scene.section === "mg") {
     drawMgPanel(scene, w, h);
     return;
@@ -9615,10 +10551,12 @@ function drawEnergy() {
     drawOscPanel(scene, w, h);
     return;
   }
-  if (scene.section === "dc") {
-    drawDcPanel(scene, w, h);
+  if (scene.section === "opt") {
+    drawOptPanel(scene, w, h);
     return;
   }
+  if (scene.section === "dc") {
+    drawDcPanel(scene, w, h);
     return;
   }
   if (scene.section === "work") {
@@ -10179,6 +11117,7 @@ window.addEventListener("keydown", e => {
                        dc: "Электрический ток",
                        mg: "Магнетизм",
                        osc: "Колебания",
+                       opt: "Оптика",
                        mechanics: "Механика" };
   const secs = $("sections");
   for (const sec of order) {

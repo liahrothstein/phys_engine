@@ -125,6 +125,7 @@ SCENES = uniform avg_speed accel decel uturn free_fall horiz_throw \
 	mg_flux mg_rod mg_rl mg_lenz \
 	osc_harm osc_pendulum osc_spring osc_wave osc_lc \
 	osc_ac osc_xc osc_trans osc_em \
+	opt_light opt_young opt_grating opt_geom opt_lens \
 	angled_throw river_crossing circular stars oscillator ballistics
 
 viewer: $(CLI)

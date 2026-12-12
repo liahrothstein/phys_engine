@@ -301,6 +301,7 @@ inline std::vector<SectionInfo> sections() {
         {"dc", "Электрический ток"},
         {"mg", "Магнетизм"},
         {"osc", "Колебания"},
+        {"opt", "Оптика"},
     };
 }
 
@@ -1511,6 +1512,68 @@ SceneMeta buildMgFlux(World& w, const MgFluxParams& p = {});
 SceneMeta buildMgRod(World& w, const MgRodParams& p = {});
 SceneMeta buildMgRl(World& w, const MgRlParams& p = {});
 SceneMeta buildMgLenz(World& w, const MgLenzParams& p = {});
+
+// == Раздел «Оптика» (по конспекту educon «13. Оптика») ==
+// Свет: цвет видимого диапазона 400–760 нм, ν = c/λ, шкала ЭМ-волн.
+struct OptLightParams {
+    int phase = 0;             // 0 — видимый свет (λ ↔ цвет ↔ ν);
+                               // 1 — вся шкала ЭМ-волн (радио → гамма)
+    double lamMin = 400.0;     // нм, конечная λ скана (подсцена 0)
+    double duration = 10.0;
+};
+// Интерференция (опыт Юнга): две когерентные щели, Δ = dx/ℓ,
+// максимумы Δ = mλ, минимумы Δ = (2m−1)λ/2, I = I₀cos²(πΔ/λ).
+struct OptYoungParams {
+    int phase = 0;             // 0 — монохром; 1 — белый свет (2 λ)
+    double lam = 550.0;        // нм, длина волны (цвет полос)
+    double d = 0.20;           // мм, расстояние между щелями
+    double l = 1.8;            // м, от щелей до экрана
+    double duration = 10.0;
+};
+// Дифракционная решётка: d·sin φ = mλ, главные максимумы порядка m
+// (N щелей: I ~ (sin(Nu)/sin u)², ширина пика ~ 1/N).
+struct OptGratingParams {
+    int phase = 0;             // 0 — монохром; 1 — белый свет (2 λ)
+    double lam = 550.0;        // нм
+    double d = 4.0;            // мкм, период решётки
+    double N = 8.0;            // штрихов на модели (острота пиков)
+    double duration = 10.0;
+};
+// Геометрическая оптика: отражение α' = α, преломление Снелла
+// sin α/sin β = n₂/n₁, полное внутреннее отражение (sin α_пр = n₂/n₁).
+struct OptGeomParams {
+    int phase = 0;             // 0 — воздух→вода; 1 — воздух→стекло;
+                                // 2 — вода→воздух (ПВО за α_пр)
+    double alphaMax = 85.0;    // °, конечный угол скана α
+    double duration = 10.0;
+};
+// Тонкая линза: 1/d + 1/f = ±1/F, Γ = f/d, D = 1/F (дптр);
+// построение тремя характерными лучами (O, параллельный, через F).
+struct OptLensParams {
+    int phase = 0;             // 0 — собирающая: действительное (d > F);
+                                // 1 — собирающая: лупа (d < F, мнимое);
+                                // 2 — рассеивающая (всегда мнимое)
+    double F = 0.9;            // м, фокусное расстояние (|F|)
+    double dMin = 0.55;        // м, ближайший к линзе d скана
+    double duration = 12.0;
+};
+
+OptLightParams makeOptLightParams(
+    const std::map<std::string, double>& in);
+OptYoungParams makeOptYoungParams(
+    const std::map<std::string, double>& in);
+OptGratingParams makeOptGratingParams(
+    const std::map<std::string, double>& in);
+OptGeomParams makeOptGeomParams(
+    const std::map<std::string, double>& in);
+OptLensParams makeOptLensParams(
+    const std::map<std::string, double>& in);
+
+SceneMeta buildOptLight(World& w, const OptLightParams& p = {});
+SceneMeta buildOptYoung(World& w, const OptYoungParams& p = {});
+SceneMeta buildOptGrating(World& w, const OptGratingParams& p = {});
+SceneMeta buildOptGeom(World& w, const OptGeomParams& p = {});
+SceneMeta buildOptLens(World& w, const OptLensParams& p = {});
 
 // == Постоянный ток (раздел dc, конспект educon.by «Электрический
 // ток») — модельные сцены: точные формулы в каналах кадра ==

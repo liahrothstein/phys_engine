@@ -1417,6 +1417,16 @@ bool buildScene(const std::string& id, const std::map<std::string, double>& para
         meta = buildOscTrans(world, makeOscTransParams(params));
     } else if (id == "osc_em") {
         meta = buildOscEm(world, makeOscEmParams(params));
+    } else if (id == "opt_light") {
+        meta = buildOptLight(world, makeOptLightParams(params));
+    } else if (id == "opt_young") {
+        meta = buildOptYoung(world, makeOptYoungParams(params));
+    } else if (id == "opt_grating") {
+        meta = buildOptGrating(world, makeOptGratingParams(params));
+    } else if (id == "opt_geom") {
+        meta = buildOptGeom(world, makeOptGeomParams(params));
+    } else if (id == "opt_lens") {
+        meta = buildOptLens(world, makeOptLensParams(params));
     } else if (id == "dc_current") {
         meta = buildDcCurrent(world, makeDcCurrentParams(params));
     } else if (id == "dc_density") {
