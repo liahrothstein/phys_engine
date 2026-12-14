@@ -2791,7 +2791,7 @@ function plotSeries(scene) {
   // со сменой знака. v_x у бросков постоянна — вместе с x(t) (прямая)
   // график терял историю движения; модуль же прятал смену направления.
   // Прочие сцены — по разбросу координат.
-  if (["free_fall", "horiz_throw", "angled_throw", "ballistics"].includes(scene.id))
+  if (["free_fall", "horiz_throw", "angled_throw"].includes(scene.id))
     axis = "y";
   // Скорость — ПРОЕКЦИЯ на главную ось, СО ЗНАКОМ (v_y / v_x), не
   // модуль: знак = направление (падение — v_y < 0, возврат — v_x < 0).
@@ -13305,8 +13305,7 @@ window.addEventListener("keydown", e => {
                        mg: "Магнетизм",
                        osc: "Колебания",
                        opt: "Оптика",
-                       qn: "Кванты и ядро",
-                       mechanics: "Механика" };
+                       qn: "Кванты и ядро" };
   const secs = $("sections");
   for (const sec of order) {
     const b = document.createElement("button");

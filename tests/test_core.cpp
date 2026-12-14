@@ -269,10 +269,10 @@ TEST_CASE("Мини-JSON: парсер запросов сервера") {
     std::map<std::string, Value> out;
 
     // Обычный запрос /simulate: сцена + параметры с префиксом.
-    CHECK(parseObject(R"({"scene":"stars","p.m1":3.5,"p.vFactor":0.6})", out));
-    CHECK(*std::get_if<std::string>(&out["scene"]) == "stars");
-    CHECK(asNumber(out["p.m1"]) == doctest::Approx(3.5));
-    CHECK(asNumber(out["p.vFactor"]) == doctest::Approx(0.6));
+    CHECK(parseObject(R"({"scene":"qn_bohr","p.Z":3.5,"p.n":2})", out));
+    CHECK(*std::get_if<std::string>(&out["scene"]) == "qn_bohr");
+    CHECK(asNumber(out["p.Z"]) == doctest::Approx(3.5));
+    CHECK(asNumber(out["p.n"]) == doctest::Approx(2));
 
     // Пустой объект, пробелы, bool/null, целые и экспонента.
     CHECK(parseObject("  {  }  ", out));
@@ -287,7 +287,7 @@ TEST_CASE("Мини-JSON: парсер запросов сервера") {
 
     // Синтаксические ошибки отклоняются.
     CHECK_FALSE(parseObject("{\"scene\":}", out));        // нет значения
-    CHECK_FALSE(parseObject("{\"scene\" \"stars\"}", out)); // нет двоеточия
+    CHECK_FALSE(parseObject("{\"scene\" \"qn_bohr\"}", out)); // нет двоеточия
     CHECK_FALSE(parseObject("[1,2,3]", out));             // не объект
     CHECK_FALSE(parseObject("{\"k\":1", out));            // нет закрытия
     CHECK_FALSE(parseObject("мусор", out));
@@ -296,27 +296,26 @@ TEST_CASE("Мини-JSON: парсер запросов сервера") {
 TEST_CASE("Экспортёр: JSON сцены валиден и физика сходится") {
     using namespace phys;
     World world;
-    auto meta = scenes::buildBinaryStars(world);
+    scenes::SceneMeta meta;
+    scenes::buildScene("free_fall", {}, world, meta);
     const std::string json = exportSceneJson(meta, world);
 
     // Валидность: скобки/ключи на месте, дрейф энергии записан.
-    CHECK(json.find("\"id\": \"stars\"") != std::string::npos);
+    CHECK(json.find("\"id\": \"free_fall\"") != std::string::npos);
     CHECK(json.find("\"frames\": [") != std::string::npos);
     CHECK(json.find("\"E0\": ") != std::string::npos);
     CHECK(json.find("\"driftMax\": ") != std::string::npos);
-    // Круговая орбита: E0 = -G·m1·m2/(2a) = -0.25 (теорема вириала).
-    CHECK(json.find("\"E0\": -0.25") != std::string::npos);
 
     // Параметры клампятся по диапазонам полей (buildScene — точка входа
     // сервера: «сломать» симуляцию кривым вводом нельзя).
     World w2;
     scenes::SceneMeta m2;
-    CHECK(scenes::buildScene("stars", {{"m1", 1e9}, {"vFactor", -5.0}}, w2, m2));
-    double m1Actual = 0.0;
+    CHECK(scenes::buildScene("free_fall", {{"height", 1e9}, {"v0", -5e6}}, w2, m2));
+    double hActual = 0.0;
     for (const auto& f : m2.fields)
-        if (f.name == "m1") m1Actual = f.value;
-    CHECK(m1Actual <= 10.0);   // кламп по max
-    CHECK(m1Actual >= 0.5);    // кламп по min
+        if (f.name == "height") hActual = f.value;
+    CHECK(hActual <= 200.0);  // кламп по max (диапазон поля)
+    CHECK(hActual >= 0.0);    // кламп по min
 }
 
 // ---------- Раздел «Динамика»: формулы конспекта на своих сценах ----------

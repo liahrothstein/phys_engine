@@ -443,9 +443,6 @@ const CATALOG = [
   ["qn_nucleus", "Ядро: дефект массы",      "qn"],
   ["qn_decay",   "Радиоактивный распад",    "qn"],
   ["qn_react",   "Ядерные реакции",         "qn"],
-  ["stars",         "Двойная звезда",            "mechanics"],
-  ["oscillator",    "Пружинный осциллятор",      "mechanics"],
-  ["ballistics",    "Баллистика с сопротивлением","mechanics"],
 ];
 const SECTIONS = [
   ["kinematics", "Кинематика"],
@@ -462,7 +459,6 @@ const SECTIONS = [
   ["osc",       "Колебания"],
   ["opt",       "Оптика"],
   ["qn",       "Кванты и ядро"],
-  ["mechanics",  "Механика"],
 ];
 const SCENE_IDS = CATALOG.map(e => e[0]);
 const sectionOf = id => (CATALOG.find(e => e[0] === id) || [,, ""])[2];
@@ -3051,7 +3047,7 @@ function plotSeries(scene) {
   // со сменой знака. v_x у бросков постоянна — вместе с x(t) (прямая)
   // график терял историю движения; модуль же прятал смену направления.
   // Прочие сцены — по разбросу координат.
-  if (["free_fall", "horiz_throw", "angled_throw", "ballistics"].includes(scene.id))
+  if (["free_fall", "horiz_throw", "angled_throw"].includes(scene.id))
     axis = "y";
   // Скорость — ПРОЕКЦИЯ на главную ось, СО ЗНАКОМ (v_y / v_x), не
   // модуль: знак = направление (падение — v_y < 0, возврат — v_x < 0).

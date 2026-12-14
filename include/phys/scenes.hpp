@@ -162,7 +162,7 @@ enum class Overlay {
 struct SceneMeta {
     std::string id;        // uniform | avg_speed | accel | free_fall | ...
     std::string title;     // имя вкладки-подраздела
-    std::string section;   // id раздела: kinematics | mechanics
+    std::string section;   // id раздела: kinematics | dynamics | ...
     std::string subtitle;  // метод и параметры (строкой)
     std::string notes;     // что наблюдать в прогоне
     std::string theory;    // краткая теория (абзац, для панели «Теория»)
@@ -296,7 +296,6 @@ inline std::vector<SectionInfo> sections() {
         {"dynamics", "Динамика"},
         {"statics", "Статика"},
         {"hydro", "Гидростатика"},
-        {"mechanics", "Механика"},
         {"el", "Электростатика"},
         {"dc", "Электрический ток"},
         {"mg", "Магнетизм"},
@@ -739,38 +738,6 @@ struct FloatCondParams {
     double duration = 12.0;
 };
 
-// == Раздел «Механика» (демо движка) ==
-
-// Двойная звезда: vFactor — множитель к круговой скорости (1 = круговая
-// орбита, < 1 — эллипс с падением к периболю, до 1.2 — вытянутый эллипс).
-struct StarsParams {
-    double m1 = 2.0, m2 = 1.0;   // массы, усл. ед.
-    double separation = 4.0;     // расстояние между звёздами, м
-    double vFactor = 1.0;        // × круговая скорость
-    double duration = 0.0;       // с; 0 = 1.1 периода
-};
-
-// Пружинный осциллятор: груз на пружине с якорем и вязким затуханием.
-struct OscParams {
-    double mass = 1.0;           // кг
-    double k = 1.0;              // Н/м
-    double x0 = 1.0;             // начальное смещение, м
-    double v0 = 0.0;             // начальная скорость, м/с
-    double damping = 0.0;        // вязкое затухание c, кг/с
-    double duration = 0.0;       // с; 0 = 3 периода
-};
-
-// Баллистика: бросок с квадратичным сопротивлением воздуха.
-struct BalParams {
-    double mass = 0.145;         // кг (бейсбольный мяч)
-    double v0 = 44.7;            // начальная скорость, м/с
-    double angleDeg = 27.0;      // угол броска, °
-    double height = 1.7;         // высота броска, м
-    double k2 = 0.00115;         // квадратичное сопротивление, кг/м
-    double g = 9.81;             // м/с² (1.62 — Луна, 3.71 — Марс)
-    double duration = 0.0;       // с; 0 = до земли (максимум 30 с)
-};
-
 // == Раздел «Импульс» (подготовка к ЦТ) ==
 
 // Импульс тела p = mv: две тележки без внешних сил — импульсы постоянны
@@ -1032,9 +999,6 @@ GravParams makeGravParams(const std::map<std::string, double>& in);
 OrbitParams makeOrbitParams(const std::map<std::string, double>& in);
 CarTurnParams makeCarTurnParams(const std::map<std::string, double>& in);
 VertCircleParams makeVertCircleParams(const std::map<std::string, double>& in);
-StarsParams makeStarsParams(const std::map<std::string, double>& in);
-OscParams makeOscParams(const std::map<std::string, double>& in);
-BalParams makeBalParams(const std::map<std::string, double>& in);
 MomentumBasicsParams makeMomentumBasicsParams(
     const std::map<std::string, double>& in);
 ImpulseForceParams makeImpulseForceParams(
@@ -1129,9 +1093,6 @@ SceneMeta buildGrav(World& w, const GravParams& p = {});
 SceneMeta buildOrbit(World& w, const OrbitParams& p = {});
 SceneMeta buildCarTurn(World& w, const CarTurnParams& p = {});
 SceneMeta buildVertCircle(World& w, const VertCircleParams& p = {});
-SceneMeta buildBinaryStars(World& w, const StarsParams& p = {});
-SceneMeta buildOscillator(World& w, const OscParams& p = {});
-SceneMeta buildBallistics(World& w, const BalParams& p = {});
 SceneMeta buildMomentumBasics(World& w, const MomentumBasicsParams& p = {});
 SceneMeta buildImpulseForce(World& w, const ImpulseForceParams& p = {});
 SceneMeta buildElasticWall(World& w, const ElasticWallParams& p = {});
@@ -1869,8 +1830,6 @@ inline std::vector<std::string> sceneIds() {
         "dc_series", "dc_parallel", "dc_full", "dc_batteries",
         "dc_joule", "dc_balance", "dc_electrolysis", "dc_gas",
         "dc_vacuum", "dc_meters",
-        // Механика
-        "stars", "oscillator", "ballistics",
     };
 }
 

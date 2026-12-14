@@ -41,7 +41,7 @@ HDRS      = $(wildcard include/phys/*.hpp)  # ядро: правка → пер�
 OUT       ?= output
 FPS       ?= 60
 
-.PHONY: all clean test run check serve demo demo_video demo_clean fmt help
+.PHONY: all clean test run check serve demo_clean fmt help
 
 all: $(CLI)
 
@@ -72,7 +72,7 @@ $(TESTS): $(SRC_TESTS) $(LIB) | $(BUILD)
 test: $(TESTS)
 	$(TESTS)
 
-# Прогон сцены: make run SCENE=examples/oscillator.scene
+# Прогон сцены: make run SCENE=free_fall
 run: $(CLI)
 	$(CLI) $(SCENE)
 
@@ -82,15 +82,6 @@ check: all test
 
 # --- Визуализируемые демо ---
 # Двойная звезда: PNG-кадры + CSV в $(OUT)
-demo: $(CLI)
-	$(CLI) demo --outdir $(OUT)
-
-# Видео из кадров (требует ffmpeg)
-demo_video: demo
-	ffmpeg -y -loglevel error -framerate $(FPS) -i $(OUT)/frame_%05d.png \
-	  -c:v libx264 -pix_fmt yuv420p -crf 20 $(OUT)/binary_stars.mp4
-	@echo "видео: $(OUT)/binary_stars.mp4"
-
 # Интерактивная лаборатория: сервер + HTML UI в одном бинарнике.
 # Печатает в консоль адрес (http://127.0.0.1:PORT) — открыть в браузере.
 serve: $(CLI)
@@ -98,7 +89,7 @@ serve: $(CLI)
 
 # RT-плеер: экспорт всех сцен в JSON + сборка самодостаточного HTML
 # (tools/make_viewer.py, зависимости — только python). Открывается
-# двойным кликом, работает офлайн, физика — та же, что в demo/MP4.
+# двойным кликом, работает офлайн, физика — та же, что в serve.
 SCN_FILES = $(addprefix $(OUT)/rt/,$(addsuffix .json,$(SCENES)))
 SCENES = uniform avg_speed accel decel uturn free_fall horiz_throw \
 	net_force third_law hooke friction incline stack atwood elevator \
@@ -128,7 +119,7 @@ SCENES = uniform avg_speed accel decel uturn free_fall horiz_throw \
 	opt_light opt_young opt_grating opt_geom opt_lens \
 	qn_sto_time qn_sto_vel qn_sto_mass qn_photon qn_photo qn_bohr \
 	qn_nucleus qn_decay qn_react \
-	angled_throw river_crossing circular stars oscillator ballistics
+	angled_throw river_crossing circular
 
 viewer: $(CLI)
 	@$(MKDIR) $(OUT)/rt
@@ -144,4 +135,4 @@ clean: demo_clean
 	@$(RMDIR) $(BIN)
 
 help:
-	@echo "Цели: all | test | run SCENE=... | check | serve | demo | demo_video | viewer | clean"
+	@echo "Цели: all | test | run SCENE=... | check | serve | viewer | clean"

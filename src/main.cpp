@@ -19,12 +19,6 @@
 #include <windows.h> // SetConsoleOutputCP (UTF-8 в консоли)
 #endif
 
-namespace demo_stars {
-struct DemoConfig;                 // определён в src/demo_stars.cpp
-int run(const DemoConfig& cfg);    // полная конфигурация
-int runWithOutdir(const std::string& outDir); // демо с заданным каталогом вывода
-}
-
 namespace {
 
 // Экспорт траекторий сцены в JSON. Доп. пары аргументов «ключ число» —
@@ -61,15 +55,13 @@ void usage() {
         "phys_engine — учебный физический движок\n"
         "использование:\n"
         "  phys_engine              smoke-тест (свободное падение)\n"
-        "  phys_engine demo [--outdir DIR]        демо «двойная звезда» (PNG+CSV)\n"
         "  phys_engine export <сцена> <out.json> [ключ значение …]  JSON сцены\n"
         "  phys_engine serve [--port N]           интерактивный UI (N=0 — авто)\n"
         "сцены: кинематика — uniform | avg_speed | accel | decel | uturn |\n"
         "       free_fall | horiz_throw | angled_throw | river_crossing | circular\n"
         "       динамика — net_force | third_law | hooke | friction | incline |\n"
         "       stack | atwood | elevator | gravitation | orbit | car_turn |\n"
-        "       vert_circle\n"
-        "       механика — stars | oscillator | ballistics\n");
+        "       vert_circle\n");
 }
 
 } // namespace
@@ -82,13 +74,6 @@ int main(int argc, char** argv) {
 #endif
     if (argc > 1) {
         const std::string mode = argv[1];
-        if (mode == "demo") {
-            // phys_engine demo [--outdir DIR]
-            std::string outDir = "output";
-            for (int i = 2; i < argc - 1; ++i)
-                if (std::string(argv[i]) == "--outdir") outDir = argv[i + 1];
-            return demo_stars::runWithOutdir(outDir);
-        }
         if (mode == "export") {
             // phys_engine export <scene> <out.json> [key value ...]
             if (argc < 4) {

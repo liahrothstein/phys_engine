@@ -216,7 +216,7 @@ int run(int port, const std::string& html) {
             } else if (method == "GET" && path == "/health") {
                 respond(fd, "200 OK", "application/json", "{\"status\":\"ok\"}");
             } else if (method == "POST" && path == "/simulate") {
-                // {"scene": "stars", "p.<параметр>": 3.0, ...}
+                // {"scene": "qn_bohr", "p.<параметр>": 3.0, ...}
                 std::map<std::string, json::Value> req;
                 std::string sceneId;
                 std::map<std::string, double> params;
