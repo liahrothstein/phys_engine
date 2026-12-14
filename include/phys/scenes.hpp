@@ -302,6 +302,7 @@ inline std::vector<SectionInfo> sections() {
         {"mg", "Магнетизм"},
         {"osc", "Колебания"},
         {"opt", "Оптика"},
+        {"qn", "Кванты и ядро"},
     };
 }
 
@@ -1574,6 +1575,106 @@ SceneMeta buildOptYoung(World& w, const OptYoungParams& p = {});
 SceneMeta buildOptGrating(World& w, const OptGratingParams& p = {});
 SceneMeta buildOptGeom(World& w, const OptGeomParams& p = {});
 SceneMeta buildOptLens(World& w, const OptLensParams& p = {});
+
+// == Раздел «Кванты и ядро» (по конспекту educon.by «14. Основы
+// СТО, атомная и ядерная физика») — модельные сцены: точные
+// формулы в каналах кадра, как opt_/dc_/mg_ ==
+// СТО: сокращение длины L = L₀√(1−V²/c²) и замедление времени
+// τ = τ₀/√(1−V²/c²); скан β = V/c, обе кривые на панели.
+struct QnStoTimeParams {
+    int phase = 0;             // 0 — стержень (сокращение длины);
+                               // 1 — световые часы (замедление времени)
+    double betaMax = 0.99;     // конечная β скана
+    double duration = 10.0;
+};
+// СТО: релятивистское сложение скоростей V = (V₁±V₂)/(1±V₁V₂/c²);
+// классическая сумма (пунктир) превышает c — релятивистская никогда.
+struct QnStoVelParams {
+    int phase = 0;             // 0 — навстречу (+); 1 — в одном напр. (−)
+    double v1c = 0.60;         // доля c первого корабля
+    double duration = 9.0;
+};
+// СТО: масса m = m₀/√(1−V²/c²), энергия E = mc², E₀ = m₀c²,
+// E_к = E − E₀, E² − E₀² = p²c²; протон в ускорителе (938.3 МэВ).
+struct QnStoMassParams {
+    double betaMax = 0.99;     // конечная β скана
+    double duration = 10.0;
+};
+// Фотон: E = hν = hc/λ, p = h/λ, m = E/c²; скан по логарифму λ от
+// 1 мм (радио) до 10 пм (гамма-квант) — энергия растёт на 9 порядков.
+struct QnPhotonParams {
+    double duration = 10.0;
+};
+// Фотоэффект: hν = A_вых + E_к.max, красная граница ν_min = A/h,
+// U_з = E_к/e; подсцена ВАХ: I(U) с насыщением ∝ интенсивности.
+struct QnPhotoParams {
+    int phase = 0;             // 0 — частота: E_к(ν); 1 — ВАХ: I(U)
+    int metal = 0;             // 0 — цезий 1.90 эВ; 1 — калий 2.25;
+                               // 2 — цинк 4.24 (A_вых)
+    double nu = 0.90;          // ПГц, частота света (подсцена ВАХ)
+    double intens = 1.0;       // отн., интенсивность (подсцена ВАХ)
+    double duration = 10.0;
+};
+// Постулаты Бора: Eₙ = E₁/n² (E₁ = −13.6 эВ), Rₙ = R₁n², vₙ = v₁/n;
+// переходы с излучением/поглощением hν = |Eₙ − E_m|, серии спектра.
+struct QnBohrParams {
+    int phase = 0;             // 0 — переходы n↔m (орбиты); 1 — серии
+    int nMax = 5;              // старший уровень (3..6)
+    double duration = 12.0;
+};
+// Ядро: A = Z + N, дефект массы ΔM = Zm_p + Nm_n − M_я,
+// E_св = ΔM·931.5 МэВ; кривая E_св/A(A): максимум у железа.
+struct QnNucleusParams {
+    int phase = 0;             // 0 — состав ядра; 1 — энергия связи
+    int nuclide = 1;           // индекс в таблице (0 ²H … 6 ²³⁵U)
+    double duration = 8.0;
+};
+// Радиоактивность: N(t) = N₀·2^(−t/T); стохастический распад сетки
+// ядер (шаг-за-шагом, seed — фикс для экспорта/плеера); подсцена 1 —
+// дерево распада (ряд урана-238, отрисовка в UI).
+struct QnDecayParams {
+    int phase = 0;             // 0 — стохастика N(t); 1 — дерево распада
+    double T = 2.5;            // с, период полураспада прогона
+    double N0 = 100.0;         // начальное число ядер (36..144)
+    unsigned seed = 0;         // 0 — фиксированный; иначе — переразыгрыш
+    double duration = 10.0;
+};
+// Ядерные реакции: законы сохранения A и Z, энергетический выход
+// Q = (ΣM_реаг − ΣM_прод)·931.5 МэВ (экзо/эндо).
+struct QnReactParams {
+    int phase = 0;             // 0 — баланс A и Z; 1 — выход Q
+    int reaction = 0;          // 0 — Li+p→2α … 7 (α/n/γ/β-излучения)
+    double duration = 8.0;
+};
+
+QnStoTimeParams makeQnStoTimeParams(
+    const std::map<std::string, double>& in);
+QnStoVelParams makeQnStoVelParams(
+    const std::map<std::string, double>& in);
+QnStoMassParams makeQnStoMassParams(
+    const std::map<std::string, double>& in);
+QnPhotonParams makeQnPhotonParams(
+    const std::map<std::string, double>& in);
+QnPhotoParams makeQnPhotoParams(
+    const std::map<std::string, double>& in);
+QnBohrParams makeQnBohrParams(
+    const std::map<std::string, double>& in);
+QnNucleusParams makeQnNucleusParams(
+    const std::map<std::string, double>& in);
+QnDecayParams makeQnDecayParams(
+    const std::map<std::string, double>& in);
+QnReactParams makeQnReactParams(
+    const std::map<std::string, double>& in);
+
+SceneMeta buildQnStoTime(World& w, const QnStoTimeParams& p = {});
+SceneMeta buildQnStoVel(World& w, const QnStoVelParams& p = {});
+SceneMeta buildQnStoMass(World& w, const QnStoMassParams& p = {});
+SceneMeta buildQnPhoton(World& w, const QnPhotonParams& p = {});
+SceneMeta buildQnPhoto(World& w, const QnPhotoParams& p = {});
+SceneMeta buildQnBohr(World& w, const QnBohrParams& p = {});
+SceneMeta buildQnNucleus(World& w, const QnNucleusParams& p = {});
+SceneMeta buildQnDecay(World& w, const QnDecayParams& p = {});
+SceneMeta buildQnReact(World& w, const QnReactParams& p = {});
 
 // == Постоянный ток (раздел dc, конспект educon.by «Электрический
 // ток») — модельные сцены: точные формулы в каналах кадра ==

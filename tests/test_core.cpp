@@ -2617,3 +2617,370 @@ TEST_CASE("Оптика: линза — 1/d + 1/f = 1/F, Γ = f/d, D = 1/F") {
     }
 }
 
+// == Кванты и ядро: физика модельных сцен (законы на каналах кадра) ==
+
+TEST_CASE("Кванты: СТО — сокращение длины и замедление времени") {
+    using namespace phys;
+    scenes::QnStoTimeParams p;   // скан β 0 → 0.99
+    World w; auto meta = scenes::buildQnStoTime(w, p);
+    CHECK(meta.id == "qn_sto_time");
+    const auto v0 = meta.frameValues({}, 0.0);
+    CHECK(v0[0] == doctest::Approx(0.0).epsilon(1e-12));
+    CHECK(v0[1] == doctest::Approx(1.0).epsilon(1e-12));   // γ(0) = 1
+    CHECK(v0[2] == doctest::Approx(1.0).epsilon(1e-12));    // L/L₀ = 1
+    // инвариант на всём скане: (L/L₀)·(τ/τ₀) = 1, L/L₀ = √(1−β²)
+    for (double t = 0.0; t <= p.duration; t += 0.31) {
+        const auto v = meta.frameValues({}, t);
+        CHECK(v[2] * v[3] == doctest::Approx(1.0).epsilon(1e-9));
+        CHECK(v[2] == doctest::Approx(
+                  std::sqrt(1.0 - v[0] * v[0])).epsilon(1e-9));
+        CHECK(v[1] == doctest::Approx(1.0 / v[2]).epsilon(1e-9));
+    }
+    // β = 0.6: γ = 1.25, L/L₀ = 0.8
+    const double t6 = 0.6 / 0.99 * 0.85 * p.duration;
+    const auto v6 = meta.frameValues({}, t6);
+    CHECK(v6[0] == doctest::Approx(0.6).epsilon(1e-3));
+    CHECK(v6[1] == doctest::Approx(1.25).epsilon(1e-3));
+    CHECK(v6[2] == doctest::Approx(0.8).epsilon(1e-3));
+    // конец скана: β = 0.99 → γ ≈ 7.089
+    const auto vE = meta.frameValues({}, p.duration);
+    CHECK(vE[0] == doctest::Approx(0.99).epsilon(1e-9));
+    CHECK(vE[1] == doctest::Approx(7.0888).epsilon(1e-3));
+    // подсцена световых часов — те же каналы (замедление в γ)
+    p.phase = 1;
+    World w2; auto m2 = scenes::buildQnStoTime(w2, p);
+    CHECK(m2.frameValues({}, 0.5)[3] ==
+          doctest::Approx(m2.frameValues({}, 0.5)[1]).epsilon(1e-12));
+}
+
+TEST_CASE("Кванты: СТО — сложение скоростей не превышает c") {
+    using namespace phys;
+    scenes::QnStoVelParams p;   // навстречу, V₁ = 0.6c
+    World w; auto meta = scenes::buildQnStoVel(w, p);
+    CHECK(meta.id == "qn_sto_vel");
+    for (double t = 0.0; t <= p.duration; t += 0.13) {
+        const auto v = meta.frameValues({}, t);
+        CHECK(v[0] >= -1e-12);
+        CHECK(v[2] < 1.0);                       // |V| < c всегда
+        CHECK(v[2] > -1.0);
+        // формула: V = (V₁+V₂)/(1+V₁V₂/c²) в единицах c
+        CHECK(v[2] == doctest::Approx(
+                  (0.6 + v[0]) / (1.0 + 0.6 * v[0])).epsilon(1e-12));
+        CHECK(v[1] == doctest::Approx(0.6 + v[0]).epsilon(1e-12));
+    }
+    // два по 0.9c навстречу: V = 1.8/1.81 = 0.9945c (v2 = 0.9)
+    p.v1c = 0.9;
+    World w9; auto m9 = scenes::buildQnStoVel(w9, p);
+    const double t9 = 0.9 / 0.95 * 0.85 * p.duration;  // v2 = 0.90
+    const auto v9 = m9.frameValues({}, t9);
+    CHECK(v9[0] == doctest::Approx(0.9).epsilon(1e-3));
+    CHECK(v9[2] == doctest::Approx(1.8 / 1.81).epsilon(1e-3));
+    // вдогонку: V = (V₁−V₂)/(1−V₁V₂/c²), относительная БОЛЬШЕ разности
+    p.phase = 1; p.v1c = 0.6;
+    World wF; auto mF = scenes::buildQnStoVel(wF, p);
+    for (double t = 0.0; t <= p.duration; t += 0.21) {
+        const auto v = mF.frameValues({}, t);
+        CHECK(v[2] == doctest::Approx(
+                  (0.6 - v[0]) / (1.0 - 0.6 * v[0])).epsilon(1e-12));
+        CHECK(v[2] <= 0.6 + 1e-12);
+    }
+    const double t4 = 0.40 / 0.55 * 0.85 * p.duration;   // v2 = 0.40
+    const auto v4 = mF.frameValues({}, t4);
+    CHECK(v4[2] == doctest::Approx(0.2 / 0.76).epsilon(1e-3));
+    CHECK(v4[2] > 0.2 + 1e-9);   // 0.263 > классической разности
+}
+
+TEST_CASE("Кванты: СТО — масса и энергия, E² − E₀² = p²c²") {
+    using namespace phys;
+    scenes::QnStoMassParams p;
+    World w; auto meta = scenes::buildQnStoMass(w, p);
+    CHECK(meta.id == "qn_sto_mass");
+    for (double t = 0.0; t <= p.duration; t += 0.17) {
+        const auto v = meta.frameValues({}, t);
+        CHECK(v[2] == doctest::Approx(v[1]).epsilon(1e-12));  // m/m₀ = γ
+        CHECK(v[3] == doctest::Approx(v[1] - 1.0).epsilon(1e-12));
+        // инвариант: (E/E₀)² − (pc/E₀)² = 1
+        CHECK(v[1] * v[1] - v[4] * v[4] ==
+              doctest::Approx(1.0).epsilon(1e-9));
+        // β = pc·c/E: в долях c — pcE0/γ
+        CHECK(v[0] == doctest::Approx(v[4] / v[1]).epsilon(1e-9));
+    }
+    // протон при β = 0.99: E = 7.089·E₀, E_к ≈ 5.7 ГэВ
+    const auto vE = meta.frameValues({}, p.duration);
+    CHECK(vE[1] == doctest::Approx(7.0888).epsilon(1e-3));
+    CHECK((vE[1] - 1.0) * 938.272 ==
+          doctest::Approx(5715.0).epsilon(5.0));
+}
+
+TEST_CASE("Кванты: фотон — E = hν = hc/λ, p = h/λ, m = E/c²") {
+    using namespace phys;
+    scenes::QnPhotonParams p;
+    World w; auto meta = scenes::buildQnPhoton(w, p);
+    CHECK(meta.id == "qn_photon");
+    constexpr double hc_eVnm = 1239.841984;
+    for (double t = 0.0; t <= p.duration; t += 0.23) {
+        const auto v = meta.frameValues({}, t);
+        const double lamNm = std::pow(10.0, v[0] + 9);
+        CHECK(v[2] == doctest::Approx(hc_eVnm / lamNm).epsilon(1e-9));
+        CHECK(v[3] == doctest::Approx(
+                  6.62607015e-34 / (lamNm * 1e-9) / 1e-27).epsilon(1e-9));
+        CHECK(v[4] == doctest::Approx(
+                  v[2] * 1.602176634e-19 / (2.998e8 * 2.998e8) /
+                  1e-36).epsilon(1e-9));
+        // ν = c/λ: lg ν = lg c − lg λ
+        CHECK(v[1] == doctest::Approx(
+                  std::log10(2.998e8) - v[0]).epsilon(1e-9));
+    }
+    // старт скана: λ = 1 мм → E ≈ 1.24·10⁻³ эВ (радиоквант)
+    const auto v0 = meta.frameValues({}, 0.0);
+    CHECK(v0[0] == doctest::Approx(-3.0).epsilon(1e-12));
+    CHECK(v0[2] == doctest::Approx(1.2398e-3).epsilon(1e-6));
+    // видимый свет 500 нм: E ≈ 2.48 эВ
+    const double tVis = (-3.0 - std::log10(500e-9)) / 8.0 *
+                        0.85 * p.duration;
+    const auto vV = meta.frameValues({}, tVis);
+    CHECK(vV[2] == doctest::Approx(2.48).epsilon(2e-3));
+}
+
+TEST_CASE("Кванты: фотоэффект — Эйнштейн, красная граница, ВАХ") {
+    using namespace phys;
+    scenes::QnPhotoParams p;   // цезий, A = 1.90 эВ
+    World w; auto meta = scenes::buildQnPhoto(w, p);
+    CHECK(meta.id == "qn_photo");
+    const double A = 1.90, nuMin = A / 4.135667696;
+    // прямая Милликена: E_к = hν − A линейна с наклоном h
+    double prevNu = -1e9, prevEk = 0.0;
+    for (double t = 0.0; t <= 0.85 * p.duration; t += 0.13) {
+        const auto v = meta.frameValues({}, t);
+        if (v[3] > 0.5) {   // фотоэффект идёт
+            CHECK(v[1] == doctest::Approx(
+                      4.135667696 * v[0] - A).epsilon(1e-9));
+            CHECK(v[2] == doctest::Approx(v[1]).epsilon(1e-12));
+            if (prevNu > -1e8)
+                CHECK((v[1] - prevEk) / (v[0] - prevNu) ==
+                      doctest::Approx(4.135667696).epsilon(1e-9));
+            prevNu = v[0]; prevEk = v[1];
+        } else {
+            // ниже красной границы: электронов нет
+            CHECK(v[0] < nuMin + 1e-9);
+            CHECK(v[1] == doctest::Approx(0.0).epsilon(1e-12));
+        }
+    }
+    // красная граница цезия: ν_min = A/h ≈ 0.459 ПГц, λ_кр ≈ 652 нм
+    CHECK(nuMin == doctest::Approx(0.4594).epsilon(1e-3));
+    CHECK(1239.841984 / A == doctest::Approx(652.5).epsilon(0.5));
+    // цинк: A = 4.24 эВ — граница в УФ (λ_кр ≈ 292 нм)
+    scenes::QnPhotoParams pz; pz.metal = 2;
+    World wz; auto mz = scenes::buildQnPhoto(wz, pz);
+    CHECK(1239.841984 / 4.24 == doctest::Approx(292.4).epsilon(0.5));
+    // ВАХ: I = 0 при U ≤ −U_з, плато I_нас при U ≥ 0, монотонность
+    scenes::QnPhotoParams pv; pv.phase = 1; pv.nu = 0.90; pv.intens = 1.5;
+    World wv; auto mv = scenes::buildQnPhoto(wv, pv);
+    const double Uz = 4.135667696 * 0.90 - 1.90;   // 1.82 эВ → В
+    double prevI = -1e9;
+    for (double t = 0.0; t <= p.duration; t += 0.11) {
+        const auto v = mv.frameValues({}, t);
+        CHECK(v[2] == doctest::Approx(Uz).epsilon(1e-9));
+        CHECK(v[1] <= 1.5 + 1e-12);               // ≤ I_нас
+        CHECK(v[1] >= -1e-12);
+        if (v[0] <= -Uz - 1e-9) CHECK(v[1] == 0.0);
+        if (v[0] >= 0.0) CHECK(v[1] == 1.5);
+        if (v[0] < 0.0 && v[0] > -Uz) CHECK(v[1] >= prevI - 1e-12);
+        prevI = v[1];
+    }
+    // ниже красной границы ВАХ нулевая при любом U
+    scenes::QnPhotoParams p0; p0.phase = 1; p0.nu = 0.30;  // < 0.459
+    World w0; auto m0 = scenes::buildQnPhoto(w0, p0);
+    for (double t = 0.0; t <= p.duration; t += 0.5)
+        CHECK(m0.frameValues({}, t)[1] ==
+              doctest::Approx(0.0).epsilon(1e-12));
+}
+
+TEST_CASE("Кванты: Бора — уровни Eₙ = E₁/n² и длины волн серий") {
+    using namespace phys;
+    scenes::QnBohrParams p;   // nMax = 5
+    World w; auto meta = scenes::buildQnBohr(w, p);
+    CHECK(meta.id == "qn_bohr");
+    constexpr double hc_eVnm = 1239.841984;
+    // каналы скрипта: n — уровень после события, λ = hc/|ΔE|
+    for (double t = 0.0; t <= p.duration; t += 0.17) {
+        const auto v = meta.frameValues({}, t);
+        CHECK(v[1] == doctest::Approx(-13.6 / (v[0] * v[0])).epsilon(1e-9));
+        CHECK(v[3] > 0.0);
+        CHECK(v[2] == doctest::Approx(hc_eVnm / v[3]).epsilon(1e-6));
+    }
+    // знаменитые линии: 2→1 УФ 121.6 нм; Бальмер 656/486/434 нм
+    const double lam21 = hc_eVnm / (13.6 * (1.0 - 0.25));
+    const double lam32 = hc_eVnm / (13.6 * (0.25 - 1.0 / 9.0));
+    const double lam42 = hc_eVnm / (13.6 * (0.25 - 1.0 / 16.0));
+    const double lam52 = hc_eVnm / (13.6 * (0.25 - 1.0 / 25.0));
+    CHECK(lam21 == doctest::Approx(121.6).epsilon(0.2));
+    CHECK(lam32 == doctest::Approx(656.5).epsilon(1.0));
+    CHECK(lam42 == doctest::Approx(486.3).epsilon(1.0));
+    CHECK(lam52 == doctest::Approx(434.2).epsilon(1.0));
+    // в скрипте есть переходы с λ = λ_32, λ_42, λ_52 (серия Бальмера)
+    bool saw32 = false, saw42 = false, saw52 = false;
+    for (double t = 0.0; t <= p.duration; t += 0.05) {
+        const auto v = meta.frameValues({}, t);
+        if (std::abs(v[2] - lam32) < 0.5) saw32 = true;
+        if (std::abs(v[2] - lam42) < 0.5) saw42 = true;
+        if (std::abs(v[2] - lam52) < 0.5) saw52 = true;
+    }
+    CHECK(saw32); CHECK(saw42); CHECK(saw52);
+    // подсцена серий: Лайман + Бальмер + Пашен при nMax = 5 → 4+3+2 = 9
+    p.phase = 1;
+    World w2; auto m2 = scenes::buildQnBohr(w2, p);
+    std::vector<double> lams;
+    for (double t = 0.0; t <= p.duration; t += 0.05) {
+        const auto v = m2.frameValues({}, t);
+        const int n = (int)v[0];
+        CHECK(v[1] == doctest::Approx(-13.6 / (n * n)).epsilon(1e-9));
+        CHECK(v[2] == doctest::Approx(hc_eVnm / v[3]).epsilon(1e-6));
+        if (lams.empty() || std::abs(lams.back() - v[2]) > 0.5)
+            lams.push_back(v[2]);
+    }
+    CHECK((int)lams.size() == 9);            // все 9 переходов пройдены
+    CHECK(lams.front() == doctest::Approx(lam21).epsilon(0.5));
+    CHECK(lams.back() > 1000.0);            // Пашен — ИК
+}
+
+TEST_CASE("Кванты: ядро — дефект массы и энергия связи") {
+    using namespace phys;
+    scenes::QnNucleusParams p;   // He-4 по умолчанию
+    World w; auto meta = scenes::buildQnNucleus(w, p);
+    CHECK(meta.id == "qn_nucleus");
+    {
+        const auto v = meta.frameValues({}, 0.5);
+        CHECK(v[0] == 4.0); CHECK(v[1] == 2.0);
+        CHECK(v[0] == v[1] + v[2]);              // A = Z + N
+        CHECK(v[3] == doctest::Approx(0.0304).epsilon(2e-4));
+        CHECK(v[4] == doctest::Approx(v[3] * 931.494).epsilon(1e-9));
+        CHECK(v[4] == doctest::Approx(28.3).epsilon(0.2));   // справочное
+        CHECK(v[5] == doctest::Approx(7.07).epsilon(0.05));
+    }
+    // железо — максимум удельной энергии связи (~8.79 МэВ/нуклон)
+    p.nuclide = 5;
+    World wFe; auto mFe = scenes::buildQnNucleus(wFe, p);
+    const auto vFe = mFe.frameValues({}, 0.5);
+    CHECK(vFe[0] == 56.0);
+    CHECK(vFe[5] == doctest::Approx(8.79).epsilon(0.05));
+    // уран: E_св/A ≈ 7.6, E_св ≈ 1784 МэВ
+    p.nuclide = 6;
+    World wU; auto mU = scenes::buildQnNucleus(wU, p);
+    const auto vU = mU.frameValues({}, 0.5);
+    CHECK(vU[5] == doctest::Approx(7.59).epsilon(0.05));
+    CHECK(vU[4] == doctest::Approx(1784.0).epsilon(2.0));
+    // дейтерий: самая слабая связь (~2.22 МэВ)
+    p.nuclide = 0;
+    World wD; auto mD = scenes::buildQnNucleus(wD, p);
+    CHECK(mD.frameValues({}, 0.5)[4] ==
+          doctest::Approx(2.22).epsilon(0.05));
+    // кривая: E_св/A растёт от He к Fe и падает к U
+    double he = 0.0, fe = 0.0, ur = 0.0;
+    for (int i = 0; i < 7; ++i) {
+        p.nuclide = i;
+        World wx; auto mx = scenes::buildQnNucleus(wx, p);
+        const double e = mx.frameValues({}, 0.5)[5];
+        if (i == 1) he = e;
+        if (i == 5) fe = e;
+        if (i == 6) ur = e;
+    }
+    CHECK(fe > he); CHECK(fe > ur);
+}
+
+TEST_CASE("Кванты: распад — стохастика на законе N₀·2^(−t/T)") {
+    using namespace phys;
+    scenes::QnDecayParams p;   // N₀ = 100, T = 2.5 c, seed фиксирован
+    World w; auto meta = scenes::buildQnDecay(w, p);
+    CHECK(meta.id == "qn_decay");
+    CHECK(w.count() == 102);                    // рамка (2) + 100 ядер
+    // N(0) = N₀ (распад не разыгрывается до первого кадра)
+    CHECK(meta.frameValues(w.bodies(), 0.0)[1] == 100.0);
+    // прогон как экспортёр: stepHook → кадр → шаг
+    double prevN = 1e9;
+    int frames = 0, bad = 0;
+    for (double t = 0.0; t <= meta.duration + 1e-9; t += meta.dt) {
+        meta.stepHook(w, t);
+        const auto v = meta.frameValues(w.bodies(), t);
+        const double N = v[1], Nth = v[2];
+        CHECK(v[0] == doctest::Approx(t).epsilon(1e-9));
+        CHECK(Nth == doctest::Approx(100.0 * std::pow(2.0, -t / 2.5))
+                  .epsilon(1e-9));
+        CHECK(N <= prevN + 1e-12);              // монотонность
+        CHECK(N <= 100.0); CHECK(N >= 0.0);
+        // биномиальный разброс: |N − N_th| ≤ 4σ + 2 (σ² = N_th/2)
+        const double sig = std::sqrt(std::max(Nth, 1.0) * 0.5);
+        if (std::abs(N - Nth) > 4 * sig + 2) ++bad;
+        prevN = N;
+        ++frames;
+    }
+    CHECK(frames == 601);
+    CHECK(bad == 0);                            // ни одного выброса
+    // воспроизводимость: тот же seed — тот же финал
+    World w2; auto m2 = scenes::buildQnDecay(w2, p);
+    for (double t = 0.0; t <= meta.duration + 1e-9; t += meta.dt)
+        m2.stepHook(w2, t);
+    CHECK(m2.frameValues(w2.bodies(), meta.duration)[1] ==
+          meta.frameValues(w.bodies(), meta.duration)[1]);
+    // за 4T остаётся ~N₀/16 ≈ 6 (плюс-минус биномиальный разброс)
+    const double Nend = meta.frameValues(w.bodies(), meta.duration)[1];
+    CHECK(Nend < 16.0); CHECK(Nend > 0.0);
+    // подсцена дерева распада (ряд U-238): баланс СТУПЕНИ —
+    // A и Z после + вылетевшая частица (α: ⁴₂He; β: ⁰₋₁e) равны до
+    // ступени; каналы A/Z текущей и следующей ступени
+    p.phase = 1;
+    World wT; auto mT = scenes::buildQnDecay(wT, p);
+    for (double t = 0.0; t <= mT.duration; t += mT.duration / 7) {
+        const auto vT = mT.frameValues({}, t);
+        const int A0 = int(vT[1]), Z0 = int(vT[2]);
+        const int A1 = int(vT[3]), Z1 = int(vT[4]);
+        const int dA = A0 - A1, dZ = Z0 - Z1;
+        CHECK((dA == 0 || dA == 4));     // β: A то же; α: −4
+        CHECK((dZ == -1 || dZ == 2));    // β: Z+1;  α: Z−2
+        if (dA == 4) CHECK(dZ == 2);     // α-ступень
+        if (dA == 0) CHECK(dZ == -1);    // β-ступень
+        CHECK(A1 >= 206.0); CHECK(Z1 <= 92.0);
+    }
+    // финал ряда — стабильный Pb-206
+    const auto vEnd = mT.frameValues({}, mT.duration);
+    CHECK(vEnd[3] == 206.0); CHECK(vEnd[4] == 82.0);
+}
+
+TEST_CASE("Кванты: ядерные реакции — баланс A/Z и выход Q") {
+    using namespace phys;
+    scenes::QnReactParams p;   // Li + p → 2α
+    World w; auto meta = scenes::buildQnReact(w, p);
+    CHECK(meta.id == "qn_react");
+    const auto v = meta.frameValues({}, 0.5);
+    CHECK(v[1] == 8.0);   CHECK(v[2] == 4.0);   // A = 7+1, Z = 3+1
+    CHECK(v[3] == doctest::Approx(17.35).epsilon(0.15));
+    // выходы всех семи реакций (справочные Q, МэВ); в списке —
+    // α (He-4), γ-захват (n + H → D + γ) и β (IBD ν̄ + p → n + β⁺):
+    // все три типа излучения (user ревью)
+    const double Qs[7] = {17.35, 5.70, 17.59, -1.19, 2.23, -1.81, 173.3};
+    for (int i = 0; i < 7; ++i) {
+        p.reaction = i;
+        World wr; auto mr = scenes::buildQnReact(wr, p);
+        const auto q = mr.frameValues({}, 0.1);
+        CHECK(q[3] == doctest::Approx(Qs[i]).epsilon(0.6));
+        CHECK(q[0] >= 0.0);
+        if (i == 3 || i == 5) CHECK(q[3] < 0.0);   // эндо: порог
+        else                  CHECK(q[3] > 0.0);
+    }
+    // глубокая проверка: Q = E_св(после) − E_св(до) для всех реакций
+    // (нуклонные массы сокращаются — формулы масс и связей согласованы;
+    // для γ/IBD-реакций E_св не определено той же формулой — пропускаем)
+    for (int i : {0, 1, 2, 3, 6}) {
+        p.reaction = i; p.phase = 1;
+        World wr; auto mr = scenes::buildQnReact(wr, p);
+        const auto q = mr.frameValues({}, 0.1);
+        CHECK(q[3] == doctest::Approx(q[2] - q[1]).epsilon(1e-6));
+    }
+    // деление урана: E_св продуктов ≈ 1957 > 1784 МэВ исходного
+    p.phase = 1; p.reaction = 6;
+    World wU; auto mU = scenes::buildQnReact(wU, p);
+    const auto qU = mU.frameValues({}, 0.1);
+    CHECK(qU[1] == doctest::Approx(1784.0).epsilon(3.0));
+    CHECK(qU[2] - qU[1] == doctest::Approx(173.3).epsilon(0.6));
+}
+

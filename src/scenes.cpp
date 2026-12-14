@@ -1427,6 +1427,24 @@ bool buildScene(const std::string& id, const std::map<std::string, double>& para
         meta = buildOptGeom(world, makeOptGeomParams(params));
     } else if (id == "opt_lens") {
         meta = buildOptLens(world, makeOptLensParams(params));
+    } else if (id == "qn_sto_time") {
+        meta = buildQnStoTime(world, makeQnStoTimeParams(params));
+    } else if (id == "qn_sto_vel") {
+        meta = buildQnStoVel(world, makeQnStoVelParams(params));
+    } else if (id == "qn_sto_mass") {
+        meta = buildQnStoMass(world, makeQnStoMassParams(params));
+    } else if (id == "qn_photon") {
+        meta = buildQnPhoton(world, makeQnPhotonParams(params));
+    } else if (id == "qn_photo") {
+        meta = buildQnPhoto(world, makeQnPhotoParams(params));
+    } else if (id == "qn_bohr") {
+        meta = buildQnBohr(world, makeQnBohrParams(params));
+    } else if (id == "qn_nucleus") {
+        meta = buildQnNucleus(world, makeQnNucleusParams(params));
+    } else if (id == "qn_decay") {
+        meta = buildQnDecay(world, makeQnDecayParams(params));
+    } else if (id == "qn_react") {
+        meta = buildQnReact(world, makeQnReactParams(params));
     } else if (id == "dc_current") {
         meta = buildDcCurrent(world, makeDcCurrentParams(params));
     } else if (id == "dc_density") {
