@@ -1,5 +1,5 @@
 // phys_engine: интерфейс интегратора (паттерн «стратегия»).
-// Реализации: явный Эйлер, симплектический Эйлер, velocity Verlet, RK4.
+// Реализации: явный Эйлер, симплектический Эйлер, velocity Verlet.
 #pragma once
 #include "phys/body.hpp"
 #include <vector>
